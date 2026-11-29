@@ -3017,6 +3017,14 @@ def _line_rect_intersects(x1, y1, x2, y2, rect):
     return bool(rect.clipline((x1, y1), (x2, y2))) or rect.collidepoint(x1, y1)
 
 
+def _bullet_path_intersects_rect(bullet, rect):
+    bullet_rect = bullet.rect
+    expanded_rect = rect.inflate(bullet_rect.width, bullet_rect.height)
+    return _line_rect_intersects(
+        bullet.previous_x, bullet.previous_y, bullet.x, bullet.y, expanded_rect
+    )
+
+
 def _golden_revolver_impact(x, y, remaining_ms):
     global screen_shake
     if (
@@ -5070,34 +5078,43 @@ def GameFrame(practice_mode: bool = False):
         end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
         charging = now < beam["fires_at"]
         if not charging:
-            # Layer a broad cyan glow under the cannon artwork so the beam reads
-            # as a much larger laser across the full map distance.
-            pygame.draw.line(display, (30, 150, 255), start, end, max(12, round(46 * camera_zoom)))
-            pygame.draw.line(display, (150, 235, 255), start, end, max(5, round(18 * camera_zoom)))
             ion_frames = IML.GetIonCannonFrames()
             if ion_frames:
                 animation_elapsed = max(0, now - beam["fires_at"])
-                frame = ion_frames[(animation_elapsed // 50) % len(ion_frames)]
+                frame_index = (animation_elapsed // 50) % len(ion_frames)
+                frame = ion_frames[frame_index]
                 beam_length = math.hypot(end[0] - start[0], end[1] - start[1])
                 source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-                visible_width = beam_length / max(0.05, 1.0 - source_ratio)
+                # The part outside the viewport cannot be seen. Limiting the
+                # scaled sprite to the screen diagonal avoids huge per-frame
+                # surfaces when the ray reaches the far map edge.
+                visible_width = min(
+                    beam_length, math.hypot(ScreenX, ScreenY)
+                ) / max(0.05, 1.0 - source_ratio)
                 # The source is 20% into the sprite, so extend the artwork
                 # behind the player enough for its visible front to reach the
                 # beam's actual endpoint. Keep the original aspect ratio.
-                frame_height = max(
-                    1,
-                    round(visible_width * frame.get_height() / frame.get_width()),
-                )
-                frame = _scale_cached(
-                    frame,
-                    (
-                        max(1, round(visible_width)),
-                        frame_height,
-                    ),
-                )
-                frame = pygame.transform.rotate(
-                    frame, -math.degrees(beam["angle"])
-                )
+                if (
+                    beam.get("rendered_frame_index") != frame_index
+                    or beam.get("rendered_zoom") != camera_zoom
+                ):
+                    frame_height = max(
+                        1,
+                        round(visible_width * frame.get_height() / frame.get_width()),
+                    )
+                    scaled_frame = _scale_cached(
+                        frame,
+                        (
+                            max(1, round(visible_width)),
+                            frame_height,
+                        ),
+                    )
+                    beam["rendered_surface"] = pygame.transform.rotate(
+                        scaled_frame, -math.degrees(beam["angle"])
+                    )
+                    beam["rendered_frame_index"] = frame_index
+                    beam["rendered_zoom"] = camera_zoom
+                frame = beam["rendered_surface"]
                 source_offset = visible_width * (0.5 - source_ratio)
                 cannon_center = (
                     start[0] + math.cos(beam["angle"]) * source_offset,
@@ -5337,8 +5354,10 @@ def GameFrame(practice_mode: bool = False):
                 )
                 if (
                     head.colliderect(bullet_rect)
+                    or _bullet_path_intersects_rect(bullet, head)
                     or golden_bullet_hits_head
                     or body.colliderect(bullet_rect)
+                    or _bullet_path_intersects_rect(bullet, body)
                     or golden_bullet_hits_body
                     or golden_target_lock
                 ):
@@ -5395,9 +5414,15 @@ def GameFrame(practice_mode: bool = False):
             if bullet.is_active and (is_practice_mode or debug_mode) and training_dummy is not None:
                 previous_hp = training_dummy.Hp
                 if bullet.weapon_id == "spirit_trial":
-                    if training_dummy.head_hitbox.colliderect(bullet.rect):
+                    if (
+                        training_dummy.head_hitbox.colliderect(bullet.rect)
+                        or _bullet_path_intersects_rect(bullet, training_dummy.head_hitbox)
+                    ):
                         hit_part = "head"
-                    elif training_dummy.body_hitbox.colliderect(bullet.rect):
+                    elif (
+                        training_dummy.body_hitbox.colliderect(bullet.rect)
+                        or _bullet_path_intersects_rect(bullet, training_dummy.body_hitbox)
+                    ):
                         hit_part = "body"
                     else:
                         hit_part = None
@@ -5436,9 +5461,22 @@ def GameFrame(practice_mode: bool = False):
                             0, training_dummy.Hp - bullet.damage
                         )
                 else:
-                    hit_part = training_dummy.check_bullet_hit(
-                        bullet.rect, bullet.damage
-                    )
+                    if (
+                        training_dummy.head_hitbox.colliderect(bullet.rect)
+                        or _bullet_path_intersects_rect(bullet, training_dummy.head_hitbox)
+                    ):
+                        hit_part = training_dummy.check_bullet_hit(
+                            bullet.rect, bullet.damage, hit_part="head"
+                        )
+                    elif (
+                        training_dummy.body_hitbox.colliderect(bullet.rect)
+                        or _bullet_path_intersects_rect(bullet, training_dummy.body_hitbox)
+                    ):
+                        hit_part = training_dummy.check_bullet_hit(
+                            bullet.rect, bullet.damage, hit_part="body"
+                        )
+                    else:
+                        hit_part = None
                 if hit_part:
                     if bullet.stun_ms:
                         training_dummy.stunned_until = now + bullet.stun_ms
@@ -5689,9 +5727,15 @@ def GameFrame(practice_mode: bool = False):
                     _deactivate_bullet(bullet, now)
                     break
         if bullet.is_active:
-            if my_player.head_hitbox.colliderect(bullet.rect):
+            if (
+                my_player.head_hitbox.colliderect(bullet.rect)
+                or _bullet_path_intersects_rect(bullet, my_player.head_hitbox)
+            ):
                 hit_part = "head"
-            elif my_player.body_hitbox.colliderect(bullet.rect):
+            elif (
+                my_player.body_hitbox.colliderect(bullet.rect)
+                or _bullet_path_intersects_rect(bullet, my_player.body_hitbox)
+            ):
                 hit_part = "body"
             else:
                 hit_part = None

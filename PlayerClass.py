@@ -63,14 +63,15 @@ class Player:
             self.X, self.Y, self.rect.width, self.rect.height
         )
 
-    def check_bullet_hit(self, bullet_rect, damage):
+    def check_bullet_hit(self, bullet_rect, damage, hit_part=None):
         """총알이 머리 또는 몸통에 닿으면 HP를 감소시키고 맞은 부위를 반환합니다."""
-        if self.head_hitbox.colliderect(bullet_rect):
-            hit_part = "head"
-        elif self.body_hitbox.colliderect(bullet_rect):
-            hit_part = "body"
-        else:
-            return None
+        if hit_part not in ("head", "body"):
+            if self.head_hitbox.colliderect(bullet_rect):
+                hit_part = "head"
+            elif self.body_hitbox.colliderect(bullet_rect):
+                hit_part = "body"
+            else:
+                return None
 
         if hit_part == "head":
 

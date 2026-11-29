@@ -118,6 +118,7 @@ class Bullet:
         self.y = 0
         self.previous_x = 0
         self.previous_y = 0
+        self.trail_positions = []
         self.speed_x = 0
         self.speed_y = 0
 
@@ -169,6 +170,7 @@ class Bullet:
         self.y = start_y
         self.previous_x = start_x
         self.previous_y = start_y
+        self.trail_positions = [(start_x, start_y)]
 
         # 🌟 3. 목표물과의 거리 차이(dx, dy) 계산
         dx = target_x - start_x
@@ -218,6 +220,10 @@ class Bullet:
             self.previous_y = self.y
             self.x += self.speed_x * elapsed_frames
             self.y += self.speed_y * elapsed_frames
+            if self.weapon_id == "sniper":
+                self.trail_positions.append((self.x, self.y))
+                if len(self.trail_positions) > 14:
+                    del self.trail_positions[:-14]
 
             maximum_speed = (
                 self.golden_base_speed * GOLDEN_BULLET_MAX_SPEED_MULTIPLIER
@@ -286,6 +292,19 @@ class Bullet:
 
             center_x = (self.x - camera_x) * zoom
             center_y = (self.y - camera_y) * zoom
+            if self.weapon_id == "sniper" and len(self.trail_positions) > 1:
+                trail_points = [
+                    (round((x - camera_x) * zoom), round((y - camera_y) * zoom))
+                    for x, y in self.trail_positions
+                ]
+                pygame.draw.lines(
+                    display, (255, 205, 105), False, trail_points,
+                    max(2, round(5 * zoom)),
+                )
+                pygame.draw.lines(
+                    display, (255, 245, 210), False, trail_points,
+                    max(1, round(2 * zoom)),
+                )
             if self.weapon_id == "blackhole_generator" and not _BLACK_HOLE_BULLET_FRAMES:
                 pulse = 1.0 + 0.22 * math.sin(pygame.time.get_ticks() * 0.03)
                 pygame.draw.circle(

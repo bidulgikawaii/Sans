@@ -141,10 +141,15 @@ class Imageload:
         self.PlasmaGun = self._load_scaled_image("plazmaGun.png", (128, 64))
         if self.PlasmaGun is None:
             self.PlasmaGun = self._create_plasma_gun_image()
+        black_hole_gun = self._load_scaled_image("black_gun.png", (96, 72))
         self.BlackHoleGun = (
-            pygame.transform.smoothscale(self.BlackHoleBullet[0], (96, 72))
-            if self.BlackHoleBullet
-            else self._create_blackhole_gun_image()
+            black_hole_gun
+            if black_hole_gun is not None
+            else (
+                pygame.transform.smoothscale(self.BlackHoleBullet[0], (96, 72))
+                if self.BlackHoleBullet
+                else self._create_blackhole_gun_image()
+            )
         )
         self.Sniper = self._load_scaled_image("Sniper.png", (192, 64))
         shotgun = self._load_scaled_image("ShotGun_3.png", (128, 64))

@@ -3042,13 +3042,11 @@ def _bullet_path_intersects_rect(bullet, rect):
 
 
 def _plasma_beam_render_width(beam, zoom):
-    render_x2 = beam.get("render_x2", beam["x2"])
-    render_y2 = beam.get("render_y2", beam["y2"])
     start = world_to_screen(
         beam["x1"], beam["y1"], CameraPosX, CameraPosY, zoom
     )
     end = world_to_screen(
-        render_x2, render_y2, CameraPosX, CameraPosY, zoom
+        beam["x2"], beam["y2"], CameraPosX, CameraPosY, zoom
     )
     ray_x, ray_y = math.cos(beam["angle"]), math.sin(beam["angle"])
     edge_distances = []
@@ -3074,14 +3072,14 @@ def _prepare_plasma_beam_frames(beam):
     if not source_frames:
         beam["rendered_frames"] = ()
         return
-    width = beam["rendered_width"]
+    width = beam["rendered_width"] * 2
     angle = -math.degrees(beam["angle"])
     transformed_frames = []
     for source_frame in source_frames:
         height = max(
             1,
             round(width * source_frame.get_height() / source_frame.get_width()),
-        )
+        ) * 2
         scaled = pygame.transform.scale(source_frame, (width, height))
         transformed_frames.append(pygame.transform.rotate(scaled, angle))
     beam["rendered_frames"] = tuple(transformed_frames)
@@ -3543,22 +3541,12 @@ def fire_plasma_cannon():
     if edge_distances:
         beam_range = min(beam_range, max(0, min(edge_distances)))
     end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, beam_range)
-    render_end_x = min(
-        map_width - 1,
-        max(0, muzzle_x + math.cos(angle) * beam_range),
-    )
-    render_end_y = min(
-        map_height - 1,
-        max(0, muzzle_y + math.sin(angle) * beam_range),
-    )
     fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,
         "y1": muzzle_y,
         "x2": end_x,
         "y2": end_y,
-        "render_x2": render_end_x,
-        "render_y2": render_end_y,
         "angle": angle,
         "direction_x": math.cos(angle),
         "direction_y": math.sin(angle),
@@ -3577,8 +3565,8 @@ def fire_plasma_cannon():
             "type": "plasma_beam",
             "x1": muzzle_x,
             "y1": muzzle_y,
-            "x2": render_end_x,
-            "y2": render_end_y,
+            "x2": end_x,
+            "y2": end_y,
             "angle": angle,
         })
     weapon_state.consume_round()
@@ -5094,10 +5082,16 @@ def GameFrame(practice_mode: bool = False):
         else None
     )
     # 같은 프레임에서 같은 대상은 한 번만 벽 가림을 계산합니다.
+    skip_weapon_shadows = (
+        weapon_state.weapon_id == "plasma_cannon"
+        or weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS
+    )
     visibility_cache = {}
 
     def is_visible(point_x, point_y, fov_bonus=0):
         """다른 플레이어가 현재 시야 안에 있는지 확인합니다."""
+        if skip_weapon_shadows:
+            return True
         point = (point_x, point_y, fov_bonus)
         if point not in visibility_cache:
             visible_from_player = TileGene.is_point_visible_from(
@@ -5156,9 +5150,7 @@ def GameFrame(practice_mode: bool = False):
     world_effects.draw(display, CameraPosX, CameraPosY, camera_zoom)
     for beam in active_plasma_beams:
         start = world_to_screen(beam["x1"], beam["y1"], CameraPosX, CameraPosY, camera_zoom)
-        render_x2 = beam.get("render_x2", beam["x2"])
-        render_y2 = beam.get("render_y2", beam["y2"])
-        end = world_to_screen(render_x2, render_y2, CameraPosX, CameraPosY, camera_zoom)
+        end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
         screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + 3)
         charging = now < beam["fires_at"]
         ion_frames = beam.get("rendered_frames", ())
@@ -5184,7 +5176,7 @@ def GameFrame(practice_mode: bool = False):
                 else:
                     frame_index = len(ion_frames) - 1
             frame = ion_frames[frame_index]
-            source_offset = beam["rendered_width"] * (
+            source_offset = beam["rendered_width"] * 2 * (
                 0.5 - min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
             )
             cannon_center = (
@@ -6262,10 +6254,6 @@ def GameFrame(practice_mode: bool = False):
                 Shotgun_rect.move(local_stun_offset_x, local_stun_offset_y),
             )
 
-    skip_weapon_shadows = (
-        weapon_state.weapon_id == "plasma_cannon"
-        or weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS
-    )
     base_overlay = base_vision_overlay
     base_overlay.fill((0, 0, 0, 0))
     base_vision_polygon = (

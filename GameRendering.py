@@ -11,6 +11,7 @@ from Config import (
 
 
 _scaled_images = {}
+_player_tint_cache = {}
 _cooldown_overlays = {}
 _damage_text_surfaces = {}
 _skill_range_surfaces = {}
@@ -39,10 +40,17 @@ def tint_player_image(image, color):
     """Apply a team hue while preserving the player's shading and transparency."""
     if color is None:
         return image
+    key = (id(image), tuple(color))
+    cached = _player_tint_cache.get(key)
+    if cached is not None:
+        return cached
     tinted = image.copy()
     overlay = pygame.Surface(image.get_size(), pygame.SRCALPHA)
     overlay.fill((*color, 255))
     tinted.blit(overlay, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    if len(_player_tint_cache) >= 16:
+        _player_tint_cache.clear()
+    _player_tint_cache[key] = tinted
     return tinted
 
 

@@ -61,6 +61,32 @@ def register_mine_placements(
     return player.get("last_mine_request_id", 0)
 
 
+def remove_owned_mines(events, owner_id, mine_ids):
+    """Remove only the requesting owner's mines with explicitly named IDs."""
+    if not isinstance(mine_ids, list):
+        return 0
+    requested_ids = {
+        mine_id
+        for mine_id in mine_ids[:32]
+        if isinstance(mine_id, int)
+        and not isinstance(mine_id, bool)
+        and mine_id > 0
+    }
+    if not requested_ids:
+        return 0
+    mines = events["mines"]
+    kept_mines = [
+        mine for mine in mines
+        if not (
+            mine["owner_id"] == owner_id
+            and mine["mine_id"] in requested_ids
+        )
+    ]
+    removed_count = len(mines) - len(kept_mines)
+    mines[:] = kept_mines
+    return removed_count
+
+
 def advance_mines(
     events,
     players,

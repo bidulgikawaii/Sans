@@ -25,6 +25,7 @@ from Config import (
     MINE_MAX_COUNT,
     MINE_TRIGGER_DELAY_MS,
     MINE_TRIGGER_RADIUS,
+    SUPPLY_DROP_RADIUS,
     BUSH_LEAF_INTERVAL_MS,
     GAME_MODE_DEBUG,
     GAME_MODE_DEATHMATCH,
@@ -76,7 +77,12 @@ from FlagdownRewards import (
     acknowledge_flagdown_skill_rewards,
     update_flagdown_skill_rewards,
 )
-from MineAuthority import advance_mines, register_mine_placements, serialize_mines
+from MineAuthority import (
+    advance_mines,
+    register_mine_placements,
+    remove_owned_mines,
+    serialize_mines,
+)
 from LeaderboardAPI import (
     LeaderboardHTTPServer,
     build_leaderboard_snapshot,
@@ -449,9 +455,13 @@ def handle_client(conn, player_id):
                                 if snapshot_player_id == player_id
                                 else 0
                             )
-                            player["stun_ms_remaining"] = max(
-                                0,
-                                round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000),
+                            player["stun_ms_remaining"] = (
+                                max(
+                                    0,
+                                    round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000),
+                                )
+                                if player.get("hp", 0) > 0
+                                else 0
                             )
                             player["hidden"] = player.get("hp", 0) <= 0
                             player["weather"] = lobby_state.get("weather")
@@ -690,6 +700,20 @@ def handle_client(conn, player_id):
                         map_width, map_height = mode_map_dimensions(mode)
                         if not (0 <= drop_x < map_width * 32 and 0 <= drop_y < map_height * 32):
                             continue
+                        if drop_type == "special_weapon" and mode == GAME_MODE_FLAGDOWN:
+                            if any(
+                                intersects_flagdown_base(
+                                    team_id,
+                                    drop_x - SUPPLY_DROP_RADIUS,
+                                    drop_y - SUPPLY_DROP_RADIUS,
+                                    SUPPLY_DROP_RADIUS * 2,
+                                    SUPPLY_DROP_RADIUS * 2,
+                                    32,
+                                    map_width,
+                                )
+                                for team_id in (0, 1)
+                            ):
+                                continue
                         if len(events["supply_drops"]) >= 64:
                             continue
                         if supply_spawn_requires_leader(
@@ -1001,6 +1025,11 @@ def handle_client(conn, player_id):
                             MINE_ARM_DELAY_MS,
                             MINE_MAX_COUNT,
                         )
+                    remove_owned_mines(
+                        events,
+                        player_id,
+                        client_data.get("mine_removal_requests", []),
+                    )
                     mine_hits = advance_mines(
                         events,
                         players,
@@ -1478,6 +1507,7 @@ def handle_client(conn, player_id):
                     previous_hp > 0
                     and target["hp"] <= 0
                 ):
+                    target["stunned_until"] = 0.0
                     target["death_count"] = target.get("death_count", 0) + 1
                     target["shield_token"] = max(
                         target.get("shield_token", 0),
@@ -1532,7 +1562,7 @@ def handle_client(conn, player_id):
                         }
                         if is_bat_hit else None,
                     )
-                if stun_ms:
+                if stun_ms and target["hp"] > 0:
                     target["stunned_until"] = max(
                         target.get("stunned_until", 0.0),
                         time.monotonic() + stun_ms / 1000,
@@ -1749,6 +1779,7 @@ def handle_client(conn, player_id):
                                     respawning_player["weapon_id"]
                                 ].magazine_size
                                 respawning_player["hp"] = PLAYER_MAX_HP
+                                respawning_player["stunned_until"] = 0.0
                                 respawning_player["shield_hp"] = 0
                                 respawning_player["shield_active"] = False
                                 respawning_player["shield_token"] = max(
@@ -2012,8 +2043,13 @@ def handle_client(conn, player_id):
                     events["supply_collection_events"]
                 )
                 player["bush_leaf_events"] = list(events["bush_leaf_events"])
-                player["stun_ms_remaining"] = max(
-                    0, round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000)
+                player["stun_ms_remaining"] = (
+                    max(
+                        0,
+                        round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000),
+                    )
+                    if player.get("hp", 0) > 0
+                    else 0
                 )
                 player["shield_token"] = player.get("shield_token", 0)
                 player["hidden"] = player.get("hp", 0) <= 0

@@ -11,6 +11,7 @@ class Player:
     def __init__(self, x, y, size, IML: Imageload,tile_Gene = None):
         self.image = IML.GetPlayer()
         self.walk_frames = IML.GetPlayerWalkFrames()
+        self._flipped_image_cache = {}
         self.is_moving = False
         self.facing_left = False
         self.X = x
@@ -214,7 +215,13 @@ class Player:
         if self.is_moving and self.walk_frames:
             frame_index = (pygame.time.get_ticks() // 120) % len(self.walk_frames)
             image = self.walk_frames[frame_index]
-        return pygame.transform.flip(image, True, False) if self.facing_left else image
+        if not self.facing_left:
+            return image
+        flipped = self._flipped_image_cache.get(id(image))
+        if flipped is None:
+            flipped = pygame.transform.flip(image, True, False)
+            self._flipped_image_cache[id(image)] = flipped
+        return flipped
 
     def draw(
         self, surface, camera_x=0, camera_y=0, zoom=1.0,

@@ -98,7 +98,6 @@ from NetworkClient import (
 )
 
 WEAPON_DISPLAY_WORLD_SIZE = 54
-ION_CANNON_HEIGHT = 220
 ION_CANNON_SOURCE_RATIO = 0.20
 
 
@@ -156,6 +155,8 @@ KillFeedFont = get_game_font(20)
 BannerFont = get_game_font(54)
 RuneAlertFont = get_game_font(24)
 _scaled_surface_cache = {}
+_flipped_surface_cache = {}
+_player_name_surface_cache = {}
 _deathmatch_leaderboard_text_cache = {}
 _mine_render_surface = None
 HEAL_INVENTORY_PANEL_RECT = pygame.Rect(30, 220, 330, 112)
@@ -173,6 +174,28 @@ def _scale_cached(image, size, smooth=True):
             _scaled_surface_cache.clear()
         _scaled_surface_cache[key] = scaled
     return scaled
+
+
+def _flip_cached(image, horizontal=False, vertical=False):
+    key = (id(image), horizontal, vertical)
+    flipped = _flipped_surface_cache.get(key)
+    if flipped is None:
+        flipped = pygame.transform.flip(image, horizontal, vertical)
+        if len(_flipped_surface_cache) >= 32:
+            _flipped_surface_cache.clear()
+        _flipped_surface_cache[key] = flipped
+    return flipped
+
+
+def _player_name_surface(name, color):
+    key = (name, color)
+    rendered = _player_name_surface_cache.get(key)
+    if rendered is None:
+        rendered = GuiFont.render(name, True, color)
+        if len(_player_name_surface_cache) >= 256:
+            _player_name_surface_cache.clear()
+        _player_name_surface_cache[key] = rendered
+    return rendered
 
 
 def _draw_deathmatch_leaderboard(surface, scores, players, local_player_id, font, position):
@@ -239,9 +262,12 @@ def _draw_deathmatch_leaderboard(surface, scores, players, local_player_id, font
         row_y += 22
 
 
-def _draw_melee_weapon(surface, image, center, angle, zoom):
+def _draw_melee_weapon(surface, image, center, angle, zoom, weapon_id=None):
     source_size = max(image.get_width(), image.get_height())
-    display_scale = min(0.55, WEAPON_DISPLAY_WORLD_SIZE / max(1, source_size))
+    enlarged_melee = weapon_id in ("knife", "bat")
+    display_world_size = WEAPON_DISPLAY_WORLD_SIZE * (1.5 if enlarged_melee else 1.0)
+    max_display_scale = 0.75 if enlarged_melee else 0.55
+    display_scale = min(max_display_scale, display_world_size / max(1, source_size))
     display_size = (
         max(1, round(image.get_width() * zoom * display_scale)),
         max(1, round(image.get_height() * zoom * display_scale)),
@@ -249,9 +275,10 @@ def _draw_melee_weapon(surface, image, center, angle, zoom):
     scaled_image = _scale_cached(image, display_size)
     flipped_image = pygame.transform.flip(scaled_image, True, False)
     rotated_image = pygame.transform.rotate(flipped_image, -angle)
+    center_x = center[0] - (10 * zoom if enlarged_melee else 0)
     surface.blit(
         rotated_image,
-        rotated_image.get_rect(center=tuple(map(round, center))),
+        rotated_image.get_rect(center=(round(center_x), round(center[1]))),
     )
 
 
@@ -562,6 +589,7 @@ send_data = {
     "spectator_skill_events": [],
     "hit_events": [],   # [{"target_id": id, "damage": damage, "hit_part": part}, ...]
     "mine_placement_requests": [],
+    "mine_removal_requests": [],
     "bush_leaf_requests": [],
 }
 
@@ -616,6 +644,7 @@ practice_respawn_at = 0
 golden_sunset_started_at = 0
 active_mines = []
 pending_mine_placements = []
+pending_mine_removal_requests = []
 next_mine_request_id = 1
 processed_mine_blast_ids = set()
 last_processed_flagdown_reward_id = 0
@@ -731,9 +760,19 @@ def spawn_supply_drop(now):
     # 벽이나 집 안에 생성되면 플레이어가 접근할 수 없으므로
     # TileGenerator가 찾은 이동 가능한 타일의 중앙에 배치합니다.
     for reward_type in reward_types:
+        min_x, max_x = 2, TileGene.map_width - 3
+        if (
+            reward_type == "special_weapon"
+            and selected_game_mode == GAME_MODE_FLAGDOWN
+        ):
+            min_x = max(min_x, FLAGDOWN_BASE_DEPTH_TILES + 1)
+            max_x = min(
+                max_x,
+                TileGene.map_width - FLAGDOWN_BASE_DEPTH_TILES - 2,
+            )
         spawn_tile = TileGene.find_safe_spawn(
-            2,
-            TileGene.map_width - 3,
+            min_x,
+            max_x,
             2,
             TileGene.map_height - 3,
             rng=random.SystemRandom(),
@@ -767,6 +806,13 @@ def spawn_unique_supply_drop(now):
         x_bounds = (
             flagdown_supply_x_bounds(progress, TileGene.map_width)
             or x_bounds
+        )
+        x_bounds = (
+            max(x_bounds[0], FLAGDOWN_BASE_DEPTH_TILES + 1),
+            min(
+                x_bounds[1],
+                TileGene.map_width - FLAGDOWN_BASE_DEPTH_TILES - 2,
+            ),
         )
     spawn_tile = TileGene.find_safe_spawn(
         *x_bounds,
@@ -1174,6 +1220,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
         collection.clear()
     pending_supply_spawn_requests.clear()
     pending_mine_placements.clear()
+    pending_mine_removal_requests.clear()
     processed_mine_blast_ids.clear()
     pending_supply_collect_ids.clear()
     pending_bush_leaf_requests.clear()
@@ -1849,13 +1896,13 @@ def _draw_result_screen(title_text, color, elapsed):
         )
         table_left = ScreenX // 2 - 360
         header_y = ScreenY // 2 + 16
-        for label, x in (("순위", table_left + 34), ("닉네임", table_left + 150), ("킬", table_left + 545)):
+        for label, x in (("순위", table_left + 34), ("닉네임", table_left + 150)):
             header = KillFeedFont.render(label, True, (255, 235, 160))
             display.blit(header, (x, header_y - header.get_height() // 2))
-        death_header = KillFeedFont.render("사망", True, (255, 235, 160))
+        stats_header = KillFeedFont.render("처치 / 사망", True, (255, 235, 160))
         display.blit(
-            death_header,
-            (table_left + 638, header_y - death_header.get_height() // 2),
+            stats_header,
+            stats_header.get_rect(midright=(table_left + 696, header_y)),
         )
         previous_score = None
         displayed_rank = 0
@@ -1878,13 +1925,16 @@ def _draw_result_screen(title_text, color, elapsed):
             text_color = (255, 245, 190) if local_row or winner_row else (245, 245, 245)
             rank_text = KillFeedFont.render(f"{displayed_rank:>2}", True, text_color)
             name_text = KillFeedFont.render(str(name), True, text_color)
-            score_text = KillFeedFont.render(str(score), True, text_color)
             deaths = int(server_players.get(player_id, {}).get("death_count", 0))
-            deaths_text = KillFeedFont.render(str(deaths), True, text_color)
+            stats_text = KillFeedFont.render(
+                f"{score} / {deaths}", True, text_color
+            )
             display.blit(rank_text, (row_rect.left + 34, row_y - rank_text.get_height() // 2))
             display.blit(name_text, (row_rect.left + 150, row_y - name_text.get_height() // 2))
-            display.blit(score_text, (row_rect.right - 185, row_y - score_text.get_height() // 2))
-            display.blit(deaths_text, (row_rect.right - 82, row_y - deaths_text.get_height() // 2))
+            display.blit(
+                stats_text,
+                stats_text.get_rect(midright=(row_rect.right - 24, row_y)),
+            )
     elif is_flagdown_result:
         score_table = next(
             (
@@ -1954,15 +2004,15 @@ def _draw_result_screen(title_text, color, elapsed):
                     f"{rank:>2}.", True, text_color
                 )
                 name_text = KillFeedFont.render(name, True, text_color)
-                score_text = KillFeedFont.render(str(score), True, text_color)
                 deaths = int(server_players.get(player_id, {}).get("death_count", 0))
-                deaths_text = KillFeedFont.render(str(deaths), True, text_color)
+                stats_text = KillFeedFont.render(
+                    f"{score} / {deaths}", True, text_color
+                )
                 max_name_width = max(
                     1,
                     score_panel.width
                     - 70
-                    - score_text.get_width()
-                    - deaths_text.get_width()
+                    - stats_text.get_width()
                     - 58,
                 )
                 if name_text.get_width() > max_name_width:
@@ -1989,18 +2039,8 @@ def _draw_result_screen(title_text, color, elapsed):
                     (score_panel.left + 70, row_y),
                 )
                 display.blit(
-                    score_text,
-                    (
-                        score_panel.right
-                        - score_text.get_width()
-                        - deaths_text.get_width()
-                        - 34,
-                        row_y,
-                    ),
-                )
-                display.blit(
-                    deaths_text,
-                    (score_panel.right - deaths_text.get_width() - 18, row_y),
+                    stats_text,
+                    stats_text.get_rect(midright=(score_panel.right - 18, row_y)),
                 )
 
     guide_text = "Space: 다시 대기열 참가   ESC: 메인 메뉴"
@@ -2009,7 +2049,7 @@ def _draw_result_screen(title_text, color, elapsed):
         local_kills = int(local_stats.get("kill_count", 0))
         local_deaths = int(local_stats.get("death_count", 0))
         stats_text = GuiFont.render(
-            f"처치 {local_kills}  ·  사망 {local_deaths}",
+            f"처치 / 사망  {local_kills} / {local_deaths}",
             True,
             (255, 245, 210),
         )
@@ -2067,8 +2107,10 @@ def activate_quick_slot(key, reinstall=False):
     if now < local_stun_until:
         system_message = "기절 중에는 스킬을 사용할 수 없습니다."
         return
-    if skill_name == "지뢰":
-        skill_cooldowns.pop(skill_name, None)
+    if skill_name == "지뢰" and now < skill_cooldowns.get(skill_name, 0):
+        remain = (skill_cooldowns[skill_name] - now) / 1000
+        system_message = f"지뢰 설치 재사용 대기: {remain:.1f}초"
+        return
     if skill_name == "플레어건":
         if my_player.Hp <= 0:
             system_message = "사망 또는 리스폰 중에는 플레어건을 사용할 수 없습니다."
@@ -2242,6 +2284,7 @@ def activate_quick_slot(key, reinstall=False):
                 "y": target_y,
             })
             next_mine_request_id += 1
+        skill_cooldowns[skill_name] = now + MINE_COOLDOWN_MS
         particles.emit(
             target_x, target_y, (230, 175, 85),
             count=26, speed=65, lifetime=650, size=5,
@@ -2521,25 +2564,46 @@ def activate_skill_or_reload(key):
         reload_weapon()
 
 
-def remove_ward_at_cursor():
-    """마우스 주변의 자기 와드 하나를 제거합니다."""
+def remove_mine_or_ward_at_cursor():
+    """Remove the closest owned mine or ward near the aim point."""
     global system_message
     target_x, target_y = screen_to_world(
         *get_aim_mouse_position(CameraPosX, CameraPosY), CameraPosX, CameraPosY, camera_zoom
     )
     max_distance = TileGene.tile_size * 1.5
-    nearest_index = None
     nearest_distance = max_distance
+    nearest_mine = None
+    nearest_ward_index = None
+    for mine in active_mines:
+        if str(mine.get("owner_id")) != str(network.player_id):
+            continue
+        mine_id = mine.get("mine_id")
+        if mine_id is None and not (practice_mode_active or debug_mode):
+            continue
+        distance = math.hypot(target_x - mine["x"], target_y - mine["y"])
+        if distance <= nearest_distance:
+            nearest_distance = distance
+            nearest_mine = mine
+            nearest_ward_index = None
     for index, (ward_x, ward_y) in enumerate(wards):
         distance = math.hypot(target_x - ward_x, target_y - ward_y)
-        if distance <= nearest_distance:
-            nearest_index = index
+        if distance < nearest_distance:
             nearest_distance = distance
-    if nearest_index is None:
-        system_message = "마우스 주변에 제거할 와드가 없습니다."
+            nearest_ward_index = index
+            nearest_mine = None
+    if nearest_mine is not None:
+        mine_id = nearest_mine.get("mine_id")
+        if practice_mode_active or debug_mode:
+            active_mines.remove(nearest_mine)
+        elif mine_id not in pending_mine_removal_requests:
+            pending_mine_removal_requests.append(mine_id)
+        system_message = "지뢰를 제거했습니다."
         return
-    wards.pop(nearest_index)
-    system_message = "와드를 제거했습니다."
+    if nearest_ward_index is not None:
+        wards.pop(nearest_ward_index)
+        system_message = "와드를 제거했습니다."
+        return
+    system_message = "주변에 제거할 지뢰나 와드가 없습니다."
 
 
 def handle_key_event(event, _mouse_pos):
@@ -2643,7 +2707,7 @@ def handle_key_event(event, _mouse_pos):
         ),
         get_key("reload"): lambda _key: reload_weapon(),
         pygame.K_f: lambda _key: activate_skill_or_reload(_key),
-        pygame.K_x: lambda _key: remove_ward_at_cursor(),
+        pygame.K_x: lambda _key: remove_mine_or_ward_at_cursor(),
     }
     key_actions.get(event.key, activate_quick_slot)(event.key)
 
@@ -3384,10 +3448,14 @@ def fire_plasma_cannon():
     center_x, center_y = get_player_world_center(my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height())
     target_x, target_y = screen_to_world(*get_aim_mouse_position(AimCameraPosX, AimCameraPosY), AimCameraPosX, AimCameraPosY, camera_zoom)
     angle = math.atan2(target_y - center_y, target_x - center_x)
-    muzzle_x = center_x + math.cos(angle) * 48
-    muzzle_y = center_y + math.sin(angle) * 48
-    end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, PLASMA_RANGE)
-    fires_at = now + PLASMA_CHARGE_DURATION_MS
+    # Anchor the beam at the player's center so its source lines up with the
+    # center of the character in every aim direction.
+    muzzle_x = center_x
+    muzzle_y = center_y
+    # The laser starts immediately and travels through map walls.
+    end_x = muzzle_x + math.cos(angle) * PLASMA_RANGE
+    end_y = muzzle_y + math.sin(angle) * PLASMA_RANGE
+    fires_at = now
     beam = {
         "x1": muzzle_x,
         "y1": muzzle_y,
@@ -3913,6 +3981,7 @@ def GameFrame(practice_mode: bool = False):
         respawn_training_dummy()
     # 연습 프레임은 서버 스냅샷을 읽지 않고 로컬 플레이 상태만 사용합니다.
     frame_server_players = {} if is_practice_mode else server_players
+    local_player_dead = my_player.Hp <= 0
     damage_numbers = [
         number for number in damage_numbers
         if now - number["started_at"] < number["lifetime"]
@@ -4208,6 +4277,7 @@ def GameFrame(practice_mode: bool = False):
     send_data["shield_active"] = shield_hp > 0
     send_data["hit_events"] = list(pending_hit_events) if my_player.Hp > 0 else []
     send_data["mine_placement_requests"] = list(pending_mine_placements)
+    send_data["mine_removal_requests"] = list(pending_mine_removal_requests)
     send_data["owned_skills"] = [
         skill_name for skill_name in FLAGDOWN_SKILL_NAMES
         if skill_name in owned_skills
@@ -4289,6 +4359,21 @@ def GameFrame(practice_mode: bool = False):
             spectator_mode.update_snapshot(server_players)
             pending_bush_leaf_requests.clear()
             own_snapshot = server_players.get(network.player_id)
+            local_player_dead = (
+                own_snapshot is not None
+                and own_snapshot.get("hp", 0) <= 0
+            )
+            if local_player_dead:
+                remote_bullets.clear()
+                active_aim_locks.clear()
+                active_black_holes[:] = [
+                    hole for hole in active_black_holes
+                    if str(hole.get("owner_id")) == str(network.player_id)
+                ]
+                active_plasma_beams[:] = [
+                    beam for beam in active_plasma_beams
+                    if str(beam.get("owner_id")) == str(network.player_id)
+                ]
             spectator_mode.reconcile(server_players, network.player_id)
             if own_snapshot:
                 server_weather = own_snapshot.get("weather")
@@ -4314,6 +4399,8 @@ def GameFrame(practice_mode: bool = False):
                 if event_id is None or event_id in processed_weapon_effect_event_ids:
                     continue
                 processed_weapon_effect_event_ids.add(event_id)
+                if local_player_dead:
+                    continue
                 if str(effect_event.get("owner_id")) == str(network.player_id):
                     continue
                 effect_age_ms = max(0, int(effect_event.get("age_ms", 0)))
@@ -4328,7 +4415,7 @@ def GameFrame(practice_mode: bool = False):
                     )
                 elif effect_event.get("type") == "plasma_beam":
                     started_at = now - effect_age_ms
-                    charge_ms = max(1, int(effect_event.get("charge_ms", PLASMA_CHARGE_DURATION_MS)))
+                    charge_ms = max(0, int(effect_event.get("charge_ms", PLASMA_CHARGE_DURATION_MS)))
                     duration_ms = max(1, int(effect_event.get("duration_ms", PLASMA_BEAM_DURATION_MS)))
                     fires_at = started_at + charge_ms
                     until = fires_at + duration_ms
@@ -4531,6 +4618,11 @@ def GameFrame(practice_mode: bool = False):
                     continue
                 processed_damage_event_ids.add(event_id)
                 target_id = damage_event.get("target_id")
+                if (
+                    local_player_dead
+                    and str(target_id) == str(network.player_id)
+                ):
+                    continue
                 target = server_players.get(target_id)
                 if target is None and str(target_id) == str(network.player_id):
                     target = {
@@ -4686,6 +4778,7 @@ def GameFrame(practice_mode: bool = False):
                 supply_drops = synchronized_supply_drops
                 pending_supply_spawn_requests.clear()
                 pending_supply_collect_ids.clear()
+                pending_mine_removal_requests.clear()
                 for collection_event in _snapshot_events(
                     own_snapshot, "supply_collection_events"
                 ):
@@ -4959,19 +5052,29 @@ def GameFrame(practice_mode: bool = False):
         if not charging:
             ion_frames = IML.GetIonCannonFrames()
             if ion_frames:
-                frame = ion_frames[(now // 50) % len(ion_frames)]
+                animation_elapsed = max(0, now - beam["fires_at"])
+                frame = ion_frames[(animation_elapsed // 50) % len(ion_frames)]
                 beam_length = math.hypot(end[0] - start[0], end[1] - start[1])
+                source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
+                visible_width = beam_length / max(0.05, 1.0 - source_ratio)
+                # The source is 20% into the sprite, so extend the artwork
+                # behind the player enough for its visible front to reach the
+                # beam's actual endpoint. Keep the original aspect ratio.
+                frame_height = max(
+                    1,
+                    round(visible_width * frame.get_height() / frame.get_width()),
+                )
                 frame = _scale_cached(
                     frame,
                     (
-                        max(1, round(beam_length)),
-                        max(1, round(ION_CANNON_HEIGHT * camera_zoom)),
+                        max(1, round(visible_width)),
+                        frame_height,
                     ),
                 )
                 frame = pygame.transform.rotate(
                     frame, -math.degrees(beam["angle"])
                 )
-                source_offset = beam_length * (0.5 - ION_CANNON_SOURCE_RATIO)
+                source_offset = visible_width * (0.5 - source_ratio)
                 cannon_center = (
                     start[0] + math.cos(beam["angle"]) * source_offset,
                     start[1] + math.sin(beam["angle"]) * source_offset,
@@ -5413,6 +5516,13 @@ def GameFrame(practice_mode: bool = False):
         # 부쉬에 숨은 플레이어의 발사 이벤트는 기존처럼 다른 플레이어에게 노출하지 않습니다.
         if is_hidden_player(p_info) or p_info.get("stealth", False) or p_info.get("in_bush", False):
             continue
+        if local_player_dead:
+            processed_bullet_events.update(
+                bullet_info.get("event_id")
+                for bullet_info in p_info.get("bullets", [])
+                if bullet_info.get("event_id") is not None
+            )
+            continue
         for bullet_info in p_info.get("bullets", []):
             event_id = bullet_info.get("event_id")
             if event_id in processed_bullet_events:
@@ -5787,17 +5897,17 @@ def GameFrame(practice_mode: bool = False):
         )
         is_mine_placer = str(p_id) in mine_owner_ids
         other_image = tint_player_image(IML.Player, team_color)
-        if is_mine_placer and other_image is IML.Player:
-            other_image = other_image.copy()
         if camera_zoom != 1.0:
-            other_image = pygame.transform.scale(
+            other_image = _scale_cached(
                 other_image,
                 (
                     max(1, round(other_image.get_width() * camera_zoom)),
                     max(1, round(other_image.get_height() * camera_zoom)),
                 ),
+                smooth=False,
             )
         if is_mine_placer:
+            other_image = other_image.copy()
             other_image.set_alpha(145)
         other_player_rect = display.blit(
             other_image,
@@ -5836,18 +5946,17 @@ def GameFrame(practice_mode: bool = False):
                         else 0
                     ),
                     camera_zoom,
+                    weapon_id=server_weapon_id,
                 )
         else:
             other_weapon_image = IML.GetWeaponImage(server_weapon_id)
             if other_weapon_image is not None:
                 if server_weapon_id == "pistol":
-                    other_weapon_image = pygame.transform.flip(
-                        other_weapon_image, True, False
-                    )
+                    other_weapon_image = _flip_cached(other_weapon_image, True, False)
                 weapon_display_zoom = camera_zoom * WEAPON_DISPLAY_WORLD_SIZE / max(
                     1, other_weapon_image.get_width(), other_weapon_image.get_height()
                 )
-                other_gun = pygame.transform.smoothscale(
+                other_gun = _scale_cached(
                     other_weapon_image,
                     (
                         max(1, round(other_weapon_image.get_width() * weapon_display_zoom)),
@@ -5858,9 +5967,8 @@ def GameFrame(practice_mode: bool = False):
                 other_gun_rect = other_rotated_gun.get_rect()
                 other_gun_rect.center = (other_center_x, other_center_y)
                 display.blit(other_rotated_gun, other_gun_rect)
-        other_name = GuiFont.render(
+        other_name = _player_name_surface(
             str(p_info.get("name", f"P{p_id}")),
-            True,
             team_color or (255, 230, 160),
         )
         display.blit(
@@ -6004,6 +6112,7 @@ def GameFrame(practice_mode: bool = False):
                         if is_scythe and knife_attack_until > now else 0
                     ),
                     camera_zoom,
+                    weapon_id=active_melee_weapon_id,
                 )
         else:
             display.blit(
@@ -6206,16 +6315,18 @@ def GameFrame(practice_mode: bool = False):
             bat_launch_animations.pop(target_id, None)
             continue
         screen_x, screen_y = world_to_screen(center_x, center_y, CameraPosX, CameraPosY, camera_zoom)
-        sprite = IML.Player.copy()
-        sprite.set_alpha(alpha)
+        sprite = IML.Player
         if camera_zoom != 1.0:
-            sprite = pygame.transform.scale(
+            sprite = _scale_cached(
                 sprite,
                 (
                     max(1, round(sprite.get_width() * camera_zoom)),
                     max(1, round(sprite.get_height() * camera_zoom)),
                 ),
+                smooth=False,
             )
+        sprite = sprite.copy()
+        sprite.set_alpha(alpha)
         sprite = pygame.transform.rotate(sprite, rotation)
         sprite_rect = sprite.get_rect(center=(round(screen_x), round(screen_y)))
         if sprite_rect.colliderect(display.get_rect()):
@@ -6231,7 +6342,7 @@ def GameFrame(practice_mode: bool = False):
             effect["x"], effect["y"], CameraPosX, CameraPosY, camera_zoom
         )
         if camera_zoom != 1.0:
-            frame = pygame.transform.smoothscale(
+            frame = _scale_cached(
                 frame,
                 (
                     max(1, round(frame.get_width() * camera_zoom)),
@@ -6265,16 +6376,18 @@ def GameFrame(practice_mode: bool = False):
     if my_player.Hp > 0 and (now < stealth_until or in_bush):
         visible_player_image = tint_player_image(
             my_player.get_display_image(), local_team_color
-        ).copy()
-        visible_player_image.set_alpha(75 if now < stealth_until else 145)
+        )
         if camera_zoom != 1.0:
-            visible_player_image = pygame.transform.scale(
+            visible_player_image = _scale_cached(
                 visible_player_image,
                 (
                     max(1, round(visible_player_image.get_width() * camera_zoom)),
                     max(1, round(visible_player_image.get_height() * camera_zoom)),
                 ),
+                smooth=False,
             )
+        visible_player_image = visible_player_image.copy()
+        visible_player_image.set_alpha(75 if now < stealth_until else 145)
         display.blit(
             visible_player_image,
             (
@@ -6875,18 +6988,41 @@ def GameFrame(practice_mode: bool = False):
             if seconds_left
             else "게임 종료"
         )
-        countdown_surface = KillFeedFont.render(
-            countdown_label, True, (255, 145, 135)
+        countdown_text = GuiFont.render(
+            countdown_label,
+            True,
+            (255, 225, 165) if seconds_left <= 3 else (255, 185, 175),
         )
-        countdown_shadow = KillFeedFont.render(
-            countdown_label, True, (35, 12, 12)
+        countdown_panel = pygame.Surface(
+            (max(320, countdown_text.get_width() + 48), countdown_text.get_height() + 28),
+            pygame.SRCALPHA,
         )
-        countdown_rect = countdown_surface.get_rect(
-            center=(ScreenX // 2, ScreenY // 2 - 174)
+        pygame.draw.rect(
+            countdown_panel,
+            (25, 14, 22, 220),
+            countdown_panel.get_rect(),
+            border_radius=14,
         )
-        for offset in ((-2, 0), (2, 0), (0, -2), (0, 2)):
-            display.blit(countdown_shadow, countdown_rect.move(*offset))
-        display.blit(countdown_surface, countdown_rect)
+        border_color = (
+            (255, 190, 105, 245)
+            if seconds_left <= 3
+            else (245, 115, 120, 230)
+        )
+        pygame.draw.rect(
+            countdown_panel,
+            border_color,
+            countdown_panel.get_rect(),
+            width=2,
+            border_radius=14,
+        )
+        countdown_panel_rect = countdown_panel.get_rect(
+            center=(ScreenX // 2, ScreenY // 2 - 120)
+        )
+        display.blit(countdown_panel, countdown_panel_rect)
+        display.blit(
+            countdown_text,
+            countdown_text.get_rect(center=countdown_panel_rect.center),
+        )
 
     unique_message = ""
     if unique_warning is not None:

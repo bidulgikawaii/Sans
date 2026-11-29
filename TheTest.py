@@ -121,7 +121,9 @@ def _snapshot_events(snapshot, key):
 # 클라이언트는 입력과 화면을 조정하고, 경기의 공유 상태는 서버 응답으로 확정합니다.
 pygame.init()
 pygame.display.set_caption("The Battles")
-display = pygame.display.set_mode((ScreenX, ScreenY), 0, 32)
+# Render at 1280x720 and let SDL scale the window surface. The game layout and
+# camera use these logical dimensions, reducing the pixels Pygame must draw.
+display = pygame.display.set_mode((ScreenX, ScreenY), pygame.SCALED, 32)
 clock = pygame.time.Clock()
 ScreenState = "NameInputView"
 settings_key_waiting = None
@@ -3039,6 +3041,52 @@ def _bullet_path_intersects_rect(bullet, rect):
     )
 
 
+def _plasma_beam_render_width(beam, zoom):
+    render_x2 = beam.get("render_x2", beam["x2"])
+    render_y2 = beam.get("render_y2", beam["y2"])
+    start = world_to_screen(
+        beam["x1"], beam["y1"], CameraPosX, CameraPosY, zoom
+    )
+    end = world_to_screen(
+        render_x2, render_y2, CameraPosX, CameraPosY, zoom
+    )
+    ray_x, ray_y = math.cos(beam["angle"]), math.sin(beam["angle"])
+    edge_distances = []
+    if ray_x > 0:
+        edge_distances.append((ScreenX - start[0]) / ray_x)
+    elif ray_x < 0:
+        edge_distances.append(-start[0] / ray_x)
+    if ray_y > 0:
+        edge_distances.append((ScreenY - start[1]) / ray_y)
+    elif ray_y < 0:
+        edge_distances.append(-start[1] / ray_y)
+    visible_length = min(
+        math.hypot(end[0] - start[0], end[1] - start[1]),
+        max(0, min(edge_distances)) if edge_distances else 0,
+    )
+    source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
+    return max(1, round(visible_length / max(0.05, 1.0 - source_ratio)))
+
+
+def _prepare_plasma_beam_frames(beam):
+    """Scale and rotate the full loaded animation once when a beam is created."""
+    source_frames = IML.GetIonCannonFrames()
+    if not source_frames:
+        beam["rendered_frames"] = ()
+        return
+    width = beam["rendered_width"]
+    angle = -math.degrees(beam["angle"])
+    transformed_frames = []
+    for source_frame in source_frames:
+        height = max(
+            1,
+            round(width * source_frame.get_height() / source_frame.get_width()),
+        )
+        scaled = pygame.transform.scale(source_frame, (width, height))
+        transformed_frames.append(pygame.transform.rotate(scaled, angle))
+    beam["rendered_frames"] = tuple(transformed_frames)
+
+
 def _golden_revolver_impact(x, y, remaining_ms):
     global screen_shake
     if (
@@ -3495,12 +3543,22 @@ def fire_plasma_cannon():
     if edge_distances:
         beam_range = min(beam_range, max(0, min(edge_distances)))
     end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, beam_range)
+    render_end_x = min(
+        map_width - 1,
+        max(0, muzzle_x + math.cos(angle) * beam_range),
+    )
+    render_end_y = min(
+        map_height - 1,
+        max(0, muzzle_y + math.sin(angle) * beam_range),
+    )
     fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,
         "y1": muzzle_y,
         "x2": end_x,
         "y2": end_y,
+        "render_x2": render_end_x,
+        "render_y2": render_end_y,
         "angle": angle,
         "direction_x": math.cos(angle),
         "direction_y": math.sin(angle),
@@ -3510,18 +3568,17 @@ def fire_plasma_cannon():
         "charge_frames_remaining": PLASMA_CHARGE_FRAMES,
         "next_damage_at": now,
         "until": fires_at + PLASMA_BEAM_DURATION_MS,
-        "rendered_frame_index": None,
-        "rendered_zoom": None,
-        "rendered_surface": None,
     }
+    beam["rendered_width"] = _plasma_beam_render_width(beam, camera_zoom)
+    _prepare_plasma_beam_frames(beam)
     active_plasma_beams.append(beam)
     if not practice_mode_active and not debug_mode:
         pending_weapon_effect_requests.append({
             "type": "plasma_beam",
             "x1": muzzle_x,
             "y1": muzzle_y,
-            "x2": end_x,
-            "y2": end_y,
+            "x2": render_end_x,
+            "y2": render_end_y,
             "angle": angle,
         })
     weapon_state.consume_round()
@@ -4465,7 +4522,7 @@ def GameFrame(practice_mode: bool = False):
                     fires_at = started_at + charge_ms
                     until = fires_at + duration_ms
                     if now < until:
-                        active_plasma_beams.append({
+                        beam = {
                             "x1": effect_event["x1"],
                             "y1": effect_event["y1"],
                             "x2": effect_event["x2"],
@@ -4479,10 +4536,12 @@ def GameFrame(practice_mode: bool = False):
                             "next_damage_at": until,
                             "until": until,
                             "visual_only": True,
-                            "rendered_frame_index": None,
-                            "rendered_zoom": None,
-                            "rendered_surface": None,
-                        })
+                        }
+                        beam["rendered_width"] = _plasma_beam_render_width(
+                            beam, camera_zoom
+                        )
+                        _prepare_plasma_beam_frames(beam)
+                        active_plasma_beams.append(beam)
             if own_snapshot:
                 active_mines[:] = [
                     {
@@ -5097,56 +5156,45 @@ def GameFrame(practice_mode: bool = False):
     world_effects.draw(display, CameraPosX, CameraPosY, camera_zoom)
     for beam in active_plasma_beams:
         start = world_to_screen(beam["x1"], beam["y1"], CameraPosX, CameraPosY, camera_zoom)
-        end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
+        render_x2 = beam.get("render_x2", beam["x2"])
+        render_y2 = beam.get("render_y2", beam["y2"])
+        end = world_to_screen(render_x2, render_y2, CameraPosX, CameraPosY, camera_zoom)
+        screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + 3)
         charging = now < beam["fires_at"]
-        if not charging:
-            ion_frames = IML.GetIonCannonFrames()
-            if ion_frames:
+        ion_frames = beam.get("rendered_frames", ())
+        if ion_frames:
+            charge_frame_count = min(len(ion_frames), max(1, PLASMA_CHARGE_FRAMES - 1))
+            if charging:
+                animation_elapsed = max(0, now - beam["started_at"])
+                charge_duration = max(1, beam["fires_at"] - beam["started_at"])
+                frame_index = min(
+                    charge_frame_count - 1,
+                    animation_elapsed * charge_frame_count // charge_duration,
+                )
+            else:
                 animation_elapsed = max(0, now - beam["fires_at"])
-                frame_index = (animation_elapsed // 50) % len(ion_frames)
-                frame = ion_frames[frame_index]
-                beam_length = math.hypot(end[0] - start[0], end[1] - start[1])
-                source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-                # Keep a fixed screen-space sprite size while moving the camera.
-                visible_width = min(
-                    beam_length, math.hypot(ScreenX, ScreenY)
-                ) / max(0.05, 1.0 - source_ratio)
-                # The source is 20% into the sprite, so extend the artwork
-                # behind the player enough for its visible front to reach the
-                # beam's actual endpoint. Keep the original aspect ratio.
-                if (
-                    beam.get("rendered_frame_index") != frame_index
-                    or beam.get("rendered_zoom") != camera_zoom
-                ):
-                    frame_height = max(
-                        1,
-                        round(visible_width * frame.get_height() / frame.get_width()),
+                effect_frame_count = len(ion_frames) - charge_frame_count
+                if effect_frame_count > 0:
+                    effect_duration = max(1, beam["until"] - beam["fires_at"])
+                    effect_frame_index = min(
+                        effect_frame_count - 1,
+                        animation_elapsed * effect_frame_count // effect_duration,
                     )
-                    scaled_frame = _scale_cached(
-                        frame,
-                        (
-                            max(1, round(visible_width)),
-                            frame_height,
-                        ),
-                        smooth=False,
-                    )
-                    beam["rendered_surface"] = pygame.transform.rotate(
-                        scaled_frame, -math.degrees(beam["angle"])
-                    )
-                    beam["rendered_frame_index"] = frame_index
-                    beam["rendered_zoom"] = camera_zoom
-                frame = beam["rendered_surface"]
-                source_offset = visible_width * (0.5 - source_ratio)
-                cannon_center = (
-                    start[0] + math.cos(beam["angle"]) * source_offset,
-                    start[1] + math.sin(beam["angle"]) * source_offset,
-                )
-                display.blit(
-                    frame,
-                    frame.get_rect(
-                        center=tuple(map(round, cannon_center))
-                    ),
-                )
+                    frame_index = charge_frame_count + effect_frame_index
+                else:
+                    frame_index = len(ion_frames) - 1
+            frame = ion_frames[frame_index]
+            source_offset = beam["rendered_width"] * (
+                0.5 - min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
+            )
+            cannon_center = (
+                start[0] + math.cos(beam["angle"]) * source_offset,
+                start[1] + math.sin(beam["angle"]) * source_offset,
+            )
+            display.blit(
+                frame,
+                frame.get_rect(center=tuple(map(round, cannon_center))),
+            )
     player_world_x, player_world_y = get_player_world_center(my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height())
     if vision_skill_until > now:
         vision_screen_x, vision_screen_y = world_to_screen(
@@ -6214,29 +6262,40 @@ def GameFrame(practice_mode: bool = False):
                 Shotgun_rect.move(local_stun_offset_x, local_stun_offset_y),
             )
 
+    skip_weapon_shadows = (
+        weapon_state.weapon_id == "plasma_cannon"
+        or weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS
+    )
     base_overlay = base_vision_overlay
     base_overlay.fill((0, 0, 0, 0))
-    base_vision_polygon = _cached_visibility_polygon(
-        ("base", PLAYER_BASE_VISION_RADIUS),
-        player_world_x,
-        player_world_y,
-        PLAYER_BASE_VISION_RADIUS,
-        vision_shape=VISION_CIRCLE,
+    base_vision_polygon = (
+        []
+        if skip_weapon_shadows
+        else _cached_visibility_polygon(
+            ("base", PLAYER_BASE_VISION_RADIUS),
+            player_world_x,
+            player_world_y,
+            PLAYER_BASE_VISION_RADIUS,
+            vision_shape=VISION_CIRCLE,
+        )
     )
     # 화면 전체를 어둡게 한 뒤, 아래에서 무기 시야 폴리곤만 투명하게 뚫습니다.
     dark_overlay = vision_overlay
     # 완전한 검정이 아니라 뒤의 맵이 살짝 보이는 반투명 검정입니다.
-    dark_overlay.fill((0, 0, 0, VISION_OVERLAY_ALPHA))
+    dark_overlay.fill(
+        (0, 0, 0, 0 if skip_weapon_shadows else VISION_OVERLAY_ALPHA)
+    )
 
     # 맵 바깥은 월드 타일이 없으므로 항상 검게 처리합니다.
     map_screen_left = -CameraPosX * camera_zoom
     map_screen_top = -CameraPosY * camera_zoom
     map_screen_right = (TileGene.map_width * TileGene.tile_size - CameraPosX) * camera_zoom
     map_screen_bottom = (TileGene.map_height * TileGene.tile_size - CameraPosY) * camera_zoom
-    pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, ScreenX, max(0, map_screen_top)))
-    pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, min(ScreenY, map_screen_bottom), ScreenX, max(0, ScreenY - map_screen_bottom)))
-    pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, max(0, map_screen_left), ScreenY))
-    pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (min(ScreenX, map_screen_right), 0, max(0, ScreenX - map_screen_right), ScreenY))
+    if not skip_weapon_shadows:
+        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, ScreenX, max(0, map_screen_top)))
+        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, min(ScreenY, map_screen_bottom), ScreenX, max(0, ScreenY - map_screen_bottom)))
+        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, max(0, map_screen_left), ScreenY))
+        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (min(ScreenX, map_screen_right), 0, max(0, ScreenX - map_screen_right), ScreenY))
 
     # 기본 시야는 무기 시야 밖에서도 밝은 원형 영역으로 유지합니다.
     if base_vision_polygon:
@@ -6262,22 +6321,26 @@ def GameFrame(practice_mode: bool = False):
         current_vision.vision_fov,
         current_vision_width,
     )
-    visibility_polygon = _cached_visibility_polygon(
-        polygon_cache_key,
-        player_world_x,
-        player_world_y,
-        current_vision_radius,
-        vision_shape=current_vision_shape,
-        direction_angle=polygon_vision_angle or 0,
-        fov_angle=current_vision.vision_fov,
-        vision_width=current_vision_width,
-        ray_samples=24 if current_vision_shape == VISION_CIRCLE else None,
+    visibility_polygon = (
+        []
+        if skip_weapon_shadows
+        else _cached_visibility_polygon(
+            polygon_cache_key,
+            player_world_x,
+            player_world_y,
+            current_vision_radius,
+            vision_shape=current_vision_shape,
+            direction_angle=polygon_vision_angle or 0,
+            fov_angle=current_vision.vision_fov,
+            vision_width=current_vision_width,
+            ray_samples=24 if current_vision_shape == VISION_CIRCLE else None,
+        )
     )
     if visibility_polygon:
         # 월드 폴리곤을 현재 카메라 좌표로 변환해 어두운 레이어를 뚫습니다.
         draw_visibility_geometry(dark_overlay, visibility_polygon, CameraPosX, CameraPosY, camera_zoom)
 
-    for ward_x, ward_y in wards:
+    for ward_x, ward_y in (() if skip_weapon_shadows else wards):
         ward_key = (
             "ward",
             round(ward_x / 8),
@@ -6308,7 +6371,8 @@ def GameFrame(practice_mode: bool = False):
         )
         pygame.draw.rect(dark_overlay, (0, 0, 0, 0), base_screen_rect)
 
-    display.blit(dark_overlay, (0, 0))
+    if not skip_weapon_shadows:
+        display.blit(dark_overlay, (0, 0))
     base_overlay.fill((0, 0, 0, 0))
     highlight_color = (135, 205, 255, 36)
     if base_vision_polygon:

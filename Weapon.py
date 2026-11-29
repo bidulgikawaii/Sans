@@ -95,7 +95,7 @@ SPECIAL_CRATE_WEAPONS = {
         fire_interval=PLASMA_FIRE_INTERVAL, automatic=False,
         reload_time=0.0, projectile=False, recoil=0.0,
         bullet_lifetime=0.12, vision_radius=PLASMA_RANGE,
-        vision_fov=180, vision_width=420,
+        vision_fov=360, vision_width=200,
     ),
     "Revolver_golden": WeaponConfig(
         "밀랍칠한 도금벗긴 약간 깍인 도금 리볼버",

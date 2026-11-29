@@ -98,6 +98,7 @@ from NetworkClient import (
 )
 
 WEAPON_DISPLAY_WORLD_SIZE = 54
+PLASMA_WEAPON_DISPLAY_SIZE = 128
 ION_CANNON_SOURCE_RATIO = 0.20
 
 
@@ -156,6 +157,7 @@ BannerFont = get_game_font(54)
 RuneAlertFont = get_game_font(24)
 _scaled_surface_cache = {}
 _flipped_surface_cache = {}
+_rotated_surface_cache = {}
 _player_name_surface_cache = {}
 _deathmatch_leaderboard_text_cache = {}
 _mine_render_surface = None
@@ -185,6 +187,18 @@ def _flip_cached(image, horizontal=False, vertical=False):
             _flipped_surface_cache.clear()
         _flipped_surface_cache[key] = flipped
     return flipped
+
+
+def _rotate_cached(image, angle):
+    angle = round(angle) % 360
+    key = (id(image), angle)
+    rotated = _rotated_surface_cache.get(key)
+    if rotated is None:
+        if len(_rotated_surface_cache) >= 256:
+            _rotated_surface_cache.clear()
+        rotated = pygame.transform.rotate(image, angle)
+        _rotated_surface_cache[key] = rotated
+    return rotated
 
 
 def _player_name_surface(name, color):
@@ -3055,8 +3069,6 @@ def _golden_revolver_impact(x, y, remaining_ms):
 def _damage_plasma_beam(beam, frame_server_players, now):
     if beam.get("visual_only"):
         return
-    if now < beam["fires_at"]:
-        return
     beam_hitbox_padding = PLASMA_BEAM_WIDTH
     own_team = frame_server_players.get(beam["owner_id"], {}).get("team_id")
     for target_id, player_info in frame_server_players.items():
@@ -3495,7 +3507,8 @@ def fire_plasma_cannon():
         "owner_id": network.player_id,
         "started_at": now,
         "fires_at": fires_at,
-        "next_damage_at": fires_at,
+        "charge_frames_remaining": PLASMA_CHARGE_FRAMES,
+        "next_damage_at": now,
         "until": fires_at + PLASMA_BEAM_DURATION_MS,
         "rendered_frame_index": None,
         "rendered_zoom": None,
@@ -4247,8 +4260,12 @@ def GameFrame(practice_mode: bool = False):
         lock for lock in active_aim_locks if now < lock["until"]
     ]
     for beam in active_plasma_beams:
-        if now < beam["fires_at"]:
+        if beam.get("visual_only"):
             continue
+        if beam.get("charge_frames_remaining", 0) > 0:
+            beam["charge_frames_remaining"] -= 1
+            if beam["charge_frames_remaining"] > 0:
+                continue
         if now >= beam["next_damage_at"]:
             _damage_plasma_beam(beam, frame_server_players, now)
             beam["next_damage_at"] = now + PLASMA_DAMAGE_INTERVAL_MS
@@ -4963,18 +4980,23 @@ def GameFrame(practice_mode: bool = False):
         weapon_image = IML.GetWeaponImage(weapon_state.weapon_id)
     weapon_image = weapon_image or IML.GetShotGun()
     if weapon_state.weapon_id == "pistol":
-        weapon_image = pygame.transform.flip(weapon_image, True, False)
-    weapon_display_zoom = camera_zoom * WEAPON_DISPLAY_WORLD_SIZE / max(
+        weapon_image = _flip_cached(weapon_image, True, False)
+    held_weapon_size = (
+        PLASMA_WEAPON_DISPLAY_SIZE
+        if weapon_state.weapon_id == "plasma_cannon"
+        else camera_zoom * WEAPON_DISPLAY_WORLD_SIZE
+    )
+    weapon_display_zoom = held_weapon_size / max(
         1, weapon_image.get_width(), weapon_image.get_height()
     )
-    shotgun_image = pygame.transform.smoothscale(
+    shotgun_image = _scale_cached(
         weapon_image,
         (
             max(1, round(weapon_image.get_width() * weapon_display_zoom)),
             max(1, round(weapon_image.get_height() * weapon_display_zoom)),
         ),
     )
-    rotated_shotgun = pygame.transform.rotate(shotgun_image, -Weapon_Angle)
+    rotated_shotgun = _rotate_cached(shotgun_image, -Weapon_Angle)
     Shotgun_rect = rotated_shotgun.get_rect()
     Shotgun_rect.center = (player_center_screen_x, player_center_screen_y)
     # 무기의 시야 설정과 일시적인 스킬 오버라이드를 합칩니다.
@@ -5085,9 +5107,7 @@ def GameFrame(practice_mode: bool = False):
                 frame = ion_frames[frame_index]
                 beam_length = math.hypot(end[0] - start[0], end[1] - start[1])
                 source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-                # The part outside the viewport cannot be seen. Limiting the
-                # scaled sprite to the screen diagonal avoids huge per-frame
-                # surfaces when the ray reaches the far map edge.
+                # Keep a fixed screen-space sprite size while moving the camera.
                 visible_width = min(
                     beam_length, math.hypot(ScreenX, ScreenY)
                 ) / max(0.05, 1.0 - source_ratio)
@@ -5108,6 +5128,7 @@ def GameFrame(practice_mode: bool = False):
                             max(1, round(visible_width)),
                             frame_height,
                         ),
+                        smooth=False,
                     )
                     beam["rendered_surface"] = pygame.transform.rotate(
                         scaled_frame, -math.degrees(beam["angle"])
@@ -6021,7 +6042,12 @@ def GameFrame(practice_mode: bool = False):
             if other_weapon_image is not None:
                 if server_weapon_id == "pistol":
                     other_weapon_image = _flip_cached(other_weapon_image, True, False)
-                weapon_display_zoom = camera_zoom * WEAPON_DISPLAY_WORLD_SIZE / max(
+                held_weapon_size = (
+                    PLASMA_WEAPON_DISPLAY_SIZE
+                    if server_weapon_id == "plasma_cannon"
+                    else camera_zoom * WEAPON_DISPLAY_WORLD_SIZE
+                )
+                weapon_display_zoom = held_weapon_size / max(
                     1, other_weapon_image.get_width(), other_weapon_image.get_height()
                 )
                 other_gun = _scale_cached(
@@ -6031,7 +6057,7 @@ def GameFrame(practice_mode: bool = False):
                         max(1, round(other_weapon_image.get_height() * weapon_display_zoom)),
                     ),
                 )
-                other_rotated_gun = pygame.transform.rotate(other_gun, -p_info["angle"])
+                other_rotated_gun = _rotate_cached(other_gun, -p_info["angle"])
                 other_gun_rect = other_rotated_gun.get_rect()
                 other_gun_rect.center = (other_center_x, other_center_y)
                 display.blit(other_rotated_gun, other_gun_rect)

@@ -55,6 +55,7 @@ from Config import (
     SUICIDE_RESPAWN_PENALTY_MS,
     BLACK_HOLE_DURATION_MS,
     PLASMA_BEAM_DURATION_MS,
+    PLASMA_CHARGE_FRAMES,
     PLASMA_CHARGE_DURATION_MS,
 )
 from CombatMechanics import (
@@ -346,6 +347,7 @@ def handle_client(conn, player_id):
         "shield_token": 0,
         "rune_alerts": [],
         "stunned_until": 0.0,
+        "plasma_charge_until": 0.0,
         "zone_outside_since": None,
         "zone_damage_credit": 0.0,
         "zone_last_tick": time.monotonic(),
@@ -524,6 +526,7 @@ def handle_client(conn, player_id):
                                 "shield_token": 0,
                                 "rune_alerts": [],
                                 "stunned_until": 0.0,
+                                "plasma_charge_until": 0.0,
                                 "zone_outside_since": None,
                                 "zone_damage_credit": 0.0,
                                 "zone_last_tick": time.monotonic(),
@@ -927,6 +930,20 @@ def handle_client(conn, player_id):
             if isinstance(rune_ping, (list, tuple)) and len(rune_ping) == 2:
                 events["rune_alerts"].append((float(rune_ping[0]), float(rune_ping[1]), time.monotonic() + RUNE_ALERT_DURATION_MS / 1000))
             now_monotonic = time.monotonic()
+            effect_requests = client_data.get("weapon_effect_requests", [])
+            if (
+                players[player_id].get("third_weapon_id") == "plasma_cannon"
+                and isinstance(effect_requests, list)
+                and any(
+                    isinstance(request, dict)
+                    and request.get("type") == "plasma_beam"
+                    for request in effect_requests
+                )
+            ):
+                # Gate hit events in this packet as well as later packets.
+                players[player_id]["plasma_charge_until"] = (
+                    now_monotonic + PLASMA_CHARGE_DURATION_MS / 1000
+                )
             events["rune_alerts"][:] = [
                 alert for alert in events["rune_alerts"] if alert[2] > now_monotonic
             ]
@@ -1435,6 +1452,12 @@ def handle_client(conn, player_id):
                     WEAPONS,
                     DEFAULT_WEAPON_ID,
                 )
+                if (
+                    hit_weapon_id == "plasma_cannon"
+                    and now_monotonic
+                    < players[attacker_id].get("plasma_charge_until", 0.0)
+                ):
+                    continue
                 if hit_weapon_id == "scythe" and (
                     players.get(attacker_id, {}).get("weapon_id") != "scythe"
                     or players.get(attacker_id, {}).get("third_weapon_id") != "scythe"
@@ -1676,6 +1699,7 @@ def handle_client(conn, player_id):
                                 "x2": x2,
                                 "y2": y2,
                                 "angle": angle,
+                                "charge_frames": PLASMA_CHARGE_FRAMES,
                                 "charge_ms": PLASMA_CHARGE_DURATION_MS,
                                 "duration_ms": PLASMA_BEAM_DURATION_MS,
                             }

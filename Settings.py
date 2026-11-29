@@ -20,6 +20,7 @@ KEY_ACTION_LABELS = {
     "slot_q": "스킬 슬롯 1",
     "slot_e": "스킬 슬롯 2",
     "slot_t": "스킬 슬롯 3",
+    "toggle_minimap": "\ubbf8\ub2c8\ub9f5 \ud45c\uc2dc \uc804\ud658",
 }
 
 DEFAULT_KEY_BINDINGS = {
@@ -32,6 +33,7 @@ DEFAULT_KEY_BINDINGS = {
     "skill_inventory": pygame.K_TAB,
     "healing_inventory": pygame.K_z,
     "use_healing": pygame.K_h,
+    "toggle_minimap": pygame.K_m,
     "reload": pygame.K_r,
     "slot_q": pygame.K_q,
     "slot_e": pygame.K_e,

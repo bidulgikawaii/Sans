@@ -1,4 +1,5 @@
 import pygame
+import time
 from Config import *
 from ImageLoad import *
 import math
@@ -107,6 +108,21 @@ def _load_network_dict(payload):
     if not isinstance(message, dict):
         raise ValueError("서버 응답이 사전 형식이 아닙니다.")
     return message
+
+
+def _sync_remote_animation_deadlines(snapshot, now):
+    active_player_ids = {str(player_id) for player_id in snapshot}
+    for player_id in tuple(remote_melee_attack_deadlines):
+        if player_id not in active_player_ids:
+            remote_melee_attack_deadlines.pop(player_id, None)
+    for player_id, info in snapshot.items():
+        player_key = str(player_id)
+        attack_weapon_id = info.get("melee_attack_weapon_id")
+        remaining_ms = max(0, int(info.get("melee_attack_ms_remaining", 0)))
+        if attack_weapon_id in MELEE_WEAPON_IDS and remaining_ms > 0:
+            remote_melee_attack_deadlines[player_key] = now + remaining_ms
+        else:
+            remote_melee_attack_deadlines.pop(player_key, None)
 
 
 def _snapshot_events(snapshot, key):
@@ -633,6 +649,7 @@ pending_spectator_skill_events = []
 processed_damage_event_ids = set()
 processed_kill_event_ids = set()
 processed_suicide_effect_ids = set()
+processed_teleport_effect_ids = set()
 bat_launch_animations = {}
 teleport_animations = []
 skill_cooldowns = {}
@@ -656,6 +673,7 @@ active_black_holes = []
 active_plasma_beams = []
 active_aim_locks = []
 remote_player_render_positions = {}
+remote_melee_attack_deadlines = {}
 practice_respawn_at = 0
 golden_sunset_started_at = 0
 active_mines = []
@@ -1173,6 +1191,7 @@ inventory_open = False
 healing_inventory_open = False
 healing_item_count = 0
 last_healing_item_used_at = -HEAL_ITEM_COOLDOWN_MS
+minimap_visible = True
 weapon_state = WeaponState()
 vision_shape_override = None
 
@@ -1246,6 +1265,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     processed_bullet_events.clear()
     processed_weapon_effect_event_ids.clear()
     remote_player_render_positions.clear()
+    remote_melee_attack_deadlines.clear()
     last_processed_flagdown_reward_id = 0
     linked_clones.clear()
     known_linked_clone_ids.clear()
@@ -1253,6 +1273,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     processed_damage_event_ids.clear()
     processed_kill_event_ids.clear()
     processed_suicide_effect_ids.clear()
+    processed_teleport_effect_ids.clear()
     bat_launch_animations.clear()
     teleport_animations.clear()
     particles.particles.clear()
@@ -2229,7 +2250,7 @@ def activate_quick_slot(key, reinstall=False):
         )
         skill_cooldowns[skill_name] = now + cooldown
     play_effect_sound(skill_sounds.get(skill_name), skill_name)
-    if skill_name != "자폭":
+    if skill_name not in ("자폭", "텔포"):
         pending_spectator_skill_events.append({
             "skill": skill_name,
             "x": my_player.X + my_player.rect.width / 2,
@@ -2487,6 +2508,13 @@ def activate_quick_slot(key, reinstall=False):
         ):
             system_message = "상대팀 기지 안에는 순간이동할 수 없습니다."
             return
+        pending_spectator_skill_events.append({
+            "skill": skill_name,
+            "x": old_x,
+            "y": old_y,
+            "target_x": target_x,
+            "target_y": target_y,
+        })
         _start_teleport_visual(old_x, old_y, now)
         _start_teleport_visual(target_x, target_y, now)
         my_player.X = target_x - my_player.rect.width / 2
@@ -2631,9 +2659,12 @@ def remove_mine_or_ward_at_cursor():
 
 def handle_key_event(event, _mouse_pos):
     global inventory_open, debug_mode, system_message, show_hitboxes
-    global healing_inventory_open, coordinate_overlay_enabled
+    global healing_inventory_open, coordinate_overlay_enabled, minimap_visible
     global third_weapon_id
     global practice_weapon_selection
+    if event.key == get_key("toggle_minimap"):
+        minimap_visible = not minimap_visible
+        return
     if event.key == pygame.K_F8:
         coordinate_overlay_enabled = not coordinate_overlay_enabled
         return
@@ -3381,9 +3412,10 @@ def _draw_black_holes(surface, now):
     for hole in active_black_holes:
         screen_x, screen_y = world_to_screen(hole["x"], hole["y"], CameraPosX, CameraPosY, camera_zoom)
         radius = max(2, round(BLACK_HOLE_RADIUS * camera_zoom))
-        pulse = 1.0 + 0.10 * math.sin(now * 0.018)
+        effect_elapsed = max(0, now - hole.get("started_at", now))
+        pulse = 1.0 + 0.10 * math.sin(effect_elapsed * 0.018)
         if frames:
-            frame = frames[(now // 45) % len(frames)]
+            frame = frames[(effect_elapsed // 45) % len(frames)]
             size = max(1, round(BLACK_HOLE_RADIUS * 2.2 * camera_zoom * pulse))
             image = _scale_cached(frame, (size, size))
             surface.blit(image, image.get_rect(center=(round(screen_x), round(screen_y))))
@@ -3947,6 +3979,7 @@ def spectator_frame():
         if not all(isinstance(player, dict) for player in server_response.values()):
             raise ValueError("서버 관전 스냅샷의 플레이어 형식이 올바르지 않습니다.")
         server_players = server_response
+        _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
         spectator_mode.reconcile(server_players, network.player_id)
         spectator_mode.update_snapshot(server_players)
         pending_spectator_skill_events.clear()
@@ -4321,14 +4354,17 @@ def GameFrame(practice_mode: bool = False):
     send_data["hp"] = my_player.Hp
     send_data["kill_count"] = local_kill_count
     send_data["angle"] = Weapon_Angle
-    send_data["weapon_id"] = (
+    send_data["weapon_id"] = weapon_state.weapon_id
+    send_data["melee_attack_weapon_id"] = (
         melee_attack_weapon_id
-        if now < knife_attack_until and melee_attack_weapon_id
-        else weapon_state.weapon_id
+        if now < knife_attack_until and melee_attack_weapon_id in MELEE_WEAPON_IDS
+        else None
     )
     send_data["melee_attack_remaining_ms"] = max(
         0, min(MELEE_ATTACK_DURATION_MS, knife_attack_until - now)
     )
+    send_data["is_moving"] = bool(my_player.is_moving)
+    send_data["facing_left"] = bool(my_player.facing_left)
     send_data["magazine_ammo"] = weapon_state.magazine_ammo
     send_data["reserve_ammo"] = weapon_state.reserve_ammo
     player_world_x, player_world_y = get_player_world_center(
@@ -4445,6 +4481,7 @@ def GameFrame(practice_mode: bool = False):
             if not all(isinstance(player, dict) for player in server_response.values()):
                 raise ValueError("서버 게임 스냅샷의 플레이어 형식이 올바르지 않습니다.")
             server_players = server_response
+            _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
             pending_spectator_skill_events.clear()
             spectator_mode.update_snapshot(server_players)
             pending_bush_leaf_requests.clear()
@@ -4627,23 +4664,45 @@ def GameFrame(practice_mode: bool = False):
                 event_snapshot, "spectator_skill_events"
             ):
                 event_id = effect_event.get("event_id")
-                if (
-                    effect_event.get("skill") != "자폭"
-                    or event_id is None
-                    or event_id in processed_suicide_effect_ids
-                ):
+                if event_id is None:
+                    continue
+                skill_name = effect_event.get("skill")
+                if skill_name == "\ud154\ud3ec":
+                    if event_id in processed_teleport_effect_ids:
+                        continue
+                    processed_teleport_effect_ids.add(event_id)
+                    if str(effect_event.get("player_id")) == str(network.player_id):
+                        continue
+                    effect_age_ms = max(0, int(effect_event.get("age_ms", 0)))
+                    if effect_age_ms < 900:
+                        effect_started_at = now - effect_age_ms
+                        _start_teleport_visual(
+                            effect_event.get("x", 0), effect_event.get("y", 0),
+                            effect_started_at,
+                        )
+                        if "target_x" in effect_event and "target_y" in effect_event:
+                            _start_teleport_visual(
+                                effect_event["target_x"], effect_event["target_y"],
+                                effect_started_at,
+                            )
+                    continue
+                if skill_name != "\uc790\ud3ed" or event_id in processed_suicide_effect_ids:
                     continue
                 processed_suicide_effect_ids.add(event_id)
                 if str(effect_event.get("player_id")) == str(network.player_id):
                     continue
                 effect_x = effect_event.get("x", 0)
                 effect_y = effect_event.get("y", 0)
+                effect_age_ms = max(0, int(effect_event.get("age_ms", 0)))
+                if effect_age_ms >= EXPLOSION_DURATION_MS:
+                    continue
+                effect_started_at = now - effect_age_ms
                 active_explosions.append({
                     "x": effect_x,
                     "y": effect_y,
                     "radius": SUICIDE_RADIUS,
-                    "started_at": now,
-                    "until": now + EXPLOSION_DURATION_MS,
+                    "started_at": effect_started_at,
+                    "until": effect_started_at + EXPLOSION_DURATION_MS,
                     "animation": FrameAnimation(
                         IML.GetExplosionFrames(),
                         max(
@@ -4690,16 +4749,17 @@ def GameFrame(practice_mode: bool = False):
                 if event_id is None or event_id in processed_kill_event_ids:
                     continue
                 processed_kill_event_ids.add(event_id)
+                event_age_ms = max(0, int(kill_event.get("age_ms", 0)))
                 kill_feed.append({
                     **kill_event,
-                    "started_at": now,
+                    "started_at": now - event_age_ms,
                 })
                 if kill_event.get("cause") == "bat":
                     launch = create_bat_launch(
                         kill_event,
                         TileGene.map_width * TileGene.tile_size,
                         TileGene.map_height * TileGene.tile_size,
-                        now,
+                        now - event_age_ms,
                     )
                     if launch is not None:
                         bat_launch_animations[str(kill_event.get("target_id"))] = launch
@@ -4721,6 +4781,9 @@ def GameFrame(practice_mode: bool = False):
                         "posX": my_player.X,
                         "posY": my_player.Y,
                     }
+                damage_age_ms = max(0, int(damage_event.get("age_ms", 0)))
+                if damage_age_ms >= DAMAGE_TEXT_LIFETIME_MS:
+                    continue
                 if target is not None:
                     damage_x = target.get("posX", my_player.X) + my_player.rect.width / 2
                     damage_y = target.get("posY", my_player.Y) + my_player.rect.height / 2
@@ -4735,7 +4798,7 @@ def GameFrame(practice_mode: bool = False):
                             if damage_event.get("hit_part") == "head"
                             else (255, 255, 255)
                         ),
-                        "started_at": now,
+                        "started_at": now - damage_age_ms,
                         "lifetime": DAMAGE_TEXT_LIFETIME_MS,
                     })
                     if damage_event.get("weapon_id") == "spirit_trial":
@@ -5674,6 +5737,22 @@ def GameFrame(practice_mode: bool = False):
                 hold_ms=bullet_info.get("hold_ms", 45),
             )
             enemy_bullet.life_time = config.bullet_lifetime
+            bullet_age_ms = max(0, int(bullet_info.get("age_ms", 0)))
+            if bullet_age_ms >= enemy_bullet.life_time:
+                continue
+            bullet_age_seconds = bullet_age_ms / 1000
+            enemy_bullet.spawn_time -= bullet_age_seconds
+            enemy_bullet.flight_start_time = (
+                enemy_bullet.spawn_time + enemy_bullet.launch_hold_ms / 1000
+            )
+            enemy_bullet.last_update_time = min(
+                time.monotonic(),
+                max(
+                    enemy_bullet.flight_start_time,
+                    time.monotonic() - bullet_age_seconds
+                    + enemy_bullet.launch_hold_ms / 1000,
+                ),
+            )
             enemy_bullet.source_bullet_event_id = event_id
             golden_aim = bullet_info.get("golden_aim")
             if weapon_id == "Revolver_golden" and isinstance(golden_aim, dict):
@@ -6025,7 +6104,18 @@ def GameFrame(practice_mode: bool = False):
             if flagdown else None
         )
         is_mine_placer = str(p_id) in mine_owner_ids
-        other_image = tint_player_image(IML.Player, team_color)
+        remote_walk_frames = IML.GetPlayerWalkFrames()
+        if p_info.get("is_moving") and remote_walk_frames:
+            walk_elapsed_ms = max(0, int(p_info.get("walk_animation_elapsed_ms", 0)))
+            walk_frame = remote_walk_frames[(walk_elapsed_ms // 120) % len(remote_walk_frames)]
+            other_image = (
+                pygame.transform.flip(walk_frame, True, False)
+                if p_info.get("facing_left")
+                else walk_frame
+            )
+        else:
+            other_image = IML.Player
+        other_image = tint_player_image(other_image, team_color)
         if camera_zoom != 1.0:
             other_image = _scale_cached(
                 other_image,
@@ -6046,7 +6136,21 @@ def GameFrame(practice_mode: bool = False):
         other_center_x, other_center_y = get_player_screen_center(other_render_x, other_render_y, IML.Player.get_width(), IML.Player.get_height(), CameraPosX, CameraPosY, camera_zoom)
         other_center_x += stun_offset_x
         other_center_y += stun_offset_y
-        server_weapon_id = p_info.get("weapon_id", DEFAULT_WEAPON_ID)
+        equipped_weapon_id = p_info.get("weapon_id", DEFAULT_WEAPON_ID)
+        remote_attack_deadline = remote_melee_attack_deadlines.get(str(p_id))
+        remote_attack_remaining = max(
+            0,
+            remote_attack_deadline - now
+            if remote_attack_deadline is not None
+            else int(p_info.get("melee_attack_ms_remaining", 0)),
+        )
+        server_weapon_id = (
+            p_info.get("melee_attack_weapon_id")
+            if remote_attack_remaining > 0
+            else equipped_weapon_id
+        )
+        if server_weapon_id not in WEAPONS:
+            server_weapon_id = equipped_weapon_id
         if server_weapon_id in MELEE_WEAPON_IDS:
             is_scythe = server_weapon_id == "scythe"
             melee_frames = IML.GetScytheFrames() if is_scythe else (
@@ -6054,8 +6158,7 @@ def GameFrame(practice_mode: bool = False):
                 if server_weapon_id == "bat"
                 else IML.GetBladeFrames()
             )
-            remote_attack_remaining = p_info.get("melee_attack_ms_remaining", 0)
-            remote_sweep_progress = 1 - max(0, remote_attack_remaining) / max(1, MELEE_ATTACK_DURATION_MS)
+            remote_sweep_progress = 1 - remote_attack_remaining / max(1, MELEE_ATTACK_DURATION_MS)
             other_weapon_image = (
                 melee_frames[min(len(melee_frames) - 1, int(remote_sweep_progress * len(melee_frames)))]
                 if remote_attack_remaining > 0 and melee_frames
@@ -6942,30 +7045,31 @@ def GameFrame(practice_mode: bool = False):
     # =================================================================
     # 📊 고정 UI 그리기 영역 (시야 레이어보다 위에 그려야 선명하게 보입니다)
     # =================================================================
-    MiniMapRenderer.draw(
-        display,
-        (
-            my_player.X + my_player.rect.width / 2,
-            my_player.Y + my_player.rect.height / 2,
-        ),
-        frame_server_players,
-        network.player_id,
-        training_dummy if is_practice_mode or debug_mode else None,
-        rune_alerts,
-        MagneticZoneState if zone_enabled else None,
-        zone_elapsed_ms,
-        supply_drops,
-        (
-            get_unique_supply_countdown(now)
-            if not is_practice_mode and selected_game_mode != GAME_MODE_DEBUG
-            else None
-        ),
-        (
-            server_players.get(network.player_id, {}).get("team_id")
-            if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode
-            else None
-        ),
-    )
+    if minimap_visible:
+        MiniMapRenderer.draw(
+            display,
+            (
+                my_player.X + my_player.rect.width / 2,
+                my_player.Y + my_player.rect.height / 2,
+            ),
+            frame_server_players,
+            network.player_id,
+            training_dummy if is_practice_mode or debug_mode else None,
+            rune_alerts,
+            MagneticZoneState if zone_enabled else None,
+            zone_elapsed_ms,
+            supply_drops,
+            (
+                get_unique_supply_countdown(now)
+                if not is_practice_mode and selected_game_mode != GAME_MODE_DEBUG
+                else None
+            ),
+            (
+                server_players.get(network.player_id, {}).get("team_id")
+                if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode
+                else None
+            ),
+        )
     kill_feed = [
         event for event in kill_feed
         if now - event.get("started_at", now) < 5000
@@ -7250,70 +7354,48 @@ def GameFrame(practice_mode: bool = False):
     id_text = GuiFont.render(f"ID: {network.player_id}", True, (255, 255, 255))
     display.blit(id_text, (20, 20))
 
-    healing_count_text = GuiFont.render(
-        f"회복 아이템  x {healing_item_count}",
-        True,
-        (175, 255, 190),
-    )
+    healing_count_text = GuiFont.render(f"x {healing_item_count}", True, (175, 255, 190))
     healing_key_text = KillFeedFont.render(
-        f"[{key_label('use_healing')}] 사용",
-        True,
-        (225, 240, 225),
+        f"[{key_label('use_healing')}] \uc0ac\uc6a9", True, (225, 240, 225)
     )
-    healing_panel = pygame.Rect(
-        30,
-        ScreenY
-        - healing_count_text.get_height()
-        - healing_key_text.get_height()
-        - 124,
-        max(265, healing_count_text.get_width(), healing_key_text.get_width()) + 24,
-        healing_count_text.get_height() + healing_key_text.get_height() + 32,
-    )
-    pygame.draw.rect(display, (12, 24, 20), healing_panel, border_radius=8)
-    pygame.draw.rect(display, (100, 220, 145), healing_panel, 2, border_radius=8)
-    display.blit(healing_count_text, (healing_panel.x + 12, healing_panel.y + 7))
+    text_gap = 5
+    text_block_height = healing_count_text.get_height() + text_gap + healing_key_text.get_height()
+    group_top = ScreenY - 148
+    healing_icon = IML.HealIcon
+    if healing_icon is not None:
+        icon_rect = healing_icon.get_rect(
+            midleft=(30, group_top + text_block_height // 2)
+        )
+        display.blit(healing_icon, icon_rect)
+        heal_cooldown_remaining = max(
+            0,
+            HEAL_ITEM_COOLDOWN_MS
+            - (pygame.time.get_ticks() - last_healing_item_used_at),
+        )
+        if heal_cooldown_remaining > 0:
+            cooldown_ratio = heal_cooldown_remaining / HEAL_ITEM_COOLDOWN_MS
+            overlay_height = round(icon_rect.height * cooldown_ratio)
+            cooldown_overlay = pygame.Surface(icon_rect.size, pygame.SRCALPHA)
+            pygame.draw.rect(
+                cooldown_overlay,
+                (8, 12, 10, 175),
+                (0, 0, icon_rect.width, overlay_height),
+            )
+            display.blit(cooldown_overlay, icon_rect.topleft)
+    else:
+        icon_rect = pygame.Rect(
+            30,
+            group_top + (text_block_height - 40) // 2,
+            40,
+            40,
+        )
+
+    text_x = icon_rect.right + 10
+    display.blit(healing_count_text, (text_x, group_top))
     display.blit(
         healing_key_text,
-        (
-            healing_panel.x + 12,
-            healing_panel.y + 11 + healing_count_text.get_height(),
-        ),
+        (text_x, group_top + healing_count_text.get_height() + text_gap),
     )
-    heal_cooldown_remaining = max(
-        0,
-        HEAL_ITEM_COOLDOWN_MS
-        - (pygame.time.get_ticks() - last_healing_item_used_at),
-    )
-    if heal_cooldown_remaining > 0:
-        progress_rect = pygame.Rect(
-            healing_panel.x + 12,
-            healing_panel.bottom - 10,
-            healing_panel.width - 24,
-            4,
-        )
-        pygame.draw.rect(display, (30, 55, 42), progress_rect, border_radius=2)
-        filled_width = round(
-            progress_rect.width
-            * (1 - heal_cooldown_remaining / HEAL_ITEM_COOLDOWN_MS)
-        )
-        if filled_width > 0:
-            pygame.draw.rect(
-                display,
-                (125, 240, 155),
-                (progress_rect.x, progress_rect.y, filled_width, progress_rect.height),
-                border_radius=2,
-            )
-        cooldown_text = KillFeedFont.render(
-            f"회복 대기 {heal_cooldown_remaining / 1000:.1f}초",
-            True,
-            (255, 205, 135),
-        )
-        display.blit(
-            cooldown_text,
-            cooldown_text.get_rect(
-                midright=(healing_panel.right - 10, healing_panel.y - 13)
-            ),
-        )
 
     if coordinate_overlay_enabled:
         player_world_x, player_world_y = get_player_world_center(

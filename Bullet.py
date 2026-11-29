@@ -254,11 +254,14 @@ class Bullet:
             self.weapon_id != "Revolver_golden"
             or getattr(self, "aim_released", True)
         ):
+            animation_elapsed_ms = max(
+                0, round((time.monotonic() - self.spawn_time) * 1000)
+            )
             if (
                 self.weapon_id == "spirit_trial"
                 and _SPIRIT_TRIAL_GHOST_FRAMES
             ):
-                frame_index = (pygame.time.get_ticks() // 70) % len(
+                frame_index = (animation_elapsed_ms // 70) % len(
                     _SPIRIT_TRIAL_GHOST_FRAMES
                 )
                 source_image = _SPIRIT_TRIAL_GHOST_FRAMES[frame_index]
@@ -266,7 +269,7 @@ class Bullet:
                 self.weapon_id == "blackhole_generator"
                 and _BLACK_HOLE_BULLET_FRAMES
             ):
-                frame_index = (pygame.time.get_ticks() // 45) % len(
+                frame_index = (animation_elapsed_ms // 45) % len(
                     _BLACK_HOLE_BULLET_FRAMES
                 )
                 source_image = _BLACK_HOLE_BULLET_FRAMES[frame_index]
@@ -274,7 +277,7 @@ class Bullet:
                 self.weapon_id == "Revolver_golden"
                 and _GOLDEN_REVOLVER_BULLET_FRAMES
             ):
-                frame_index = (pygame.time.get_ticks() // 45) % len(
+                frame_index = (animation_elapsed_ms // 45) % len(
                     _GOLDEN_REVOLVER_BULLET_FRAMES
                 )
                 source_image = _GOLDEN_REVOLVER_BULLET_FRAMES[frame_index]

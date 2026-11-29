@@ -25,6 +25,7 @@ from Config import (
     MINE_MAX_COUNT,
     MINE_TRIGGER_DELAY_MS,
     MINE_TRIGGER_RADIUS,
+    MELEE_ATTACK_DURATION_MS,
     SUPPLY_DROP_RADIUS,
     BUSH_LEAF_INTERVAL_MS,
     GAME_MODE_DEBUG,
@@ -64,7 +65,7 @@ from CombatMechanics import (
     resolve_hit_weapon_id,
     spirit_linked_body_damage,
 )
-from Weapon import SPECIAL_CRATE_WEAPONS, WEAPONS
+from Weapon import MELEE_WEAPON_IDS, SPECIAL_CRATE_WEAPONS, WEAPONS
 from Lobby import LobbyState
 from Zone import MagneticZone
 from GameModes import get_game_mode, get_game_modes, is_game_mode_registered
@@ -147,6 +148,7 @@ def append_kill_event(
 ):
     event = {
         "event_id": events["next_kill_event_id"],
+        "created_at": time.monotonic(),
         "killer_id": killer_id,
         "target_id": target_id,
         "killer_name": killer_name,
@@ -329,6 +331,12 @@ def handle_client(conn, player_id):
         "hp": PLAYER_MAX_HP,
         "name": f"유저_{player_id}",
         "weapon_id": DEFAULT_WEAPON_ID,
+        "melee_attack_weapon_id": None,
+        "melee_attack_until": 0.0,
+        "melee_attack_ms_remaining": 0,
+        "is_moving": False,
+        "facing_left": False,
+        "walk_animation_started_at": 0.0,
         "weapon_name": WEAPONS[DEFAULT_WEAPON_ID].name,
         "third_weapon_id": None,
         "magazine_ammo": WEAPONS[DEFAULT_WEAPON_ID].magazine_size,
@@ -411,9 +419,29 @@ def handle_client(conn, player_id):
                         winner_ids = list(completed_match_winner_ids.get(mode, []))
                         scores = dict(events["kill_scores"])
                         for snapshot_player_id, player in snapshot.items():
-                            player["bullets"] = list(pending_bullets)
+                            snapshot_now = time.monotonic()
+                            player["melee_attack_ms_remaining"] = max(
+                                0, round((player.get("melee_attack_until", 0.0) - snapshot_now) * 1000)
+                            )
+                            player["walk_animation_elapsed_ms"] = (
+                                max(0, round((snapshot_now - player.get("walk_animation_started_at", snapshot_now)) * 1000))
+                                if player.get("is_moving") else 0
+                            )
+                            player["bullets"] = [
+                                {
+                                    **bullet,
+                                    "age_ms": max(0, round((time.monotonic() - bullet.get("created_at", time.monotonic())) * 1000)),
+                                }
+                                for bullet in pending_bullets
+                            ]
                             player["flagdown_skill_rewards"] = []
-                            player["spectator_skill_events"] = list(pending_skills)
+                            player["spectator_skill_events"] = [
+                                {
+                                    **event,
+                                    "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
+                                }
+                                for event in pending_skills
+                            ]
                             player["weapon_effect_events"] = [
                                 {
                                     **event,
@@ -509,6 +537,12 @@ def handle_client(conn, player_id):
                             player.update({
                                 "hp": PLAYER_MAX_HP,
                                 "weapon_id": DEFAULT_WEAPON_ID,
+                                "melee_attack_weapon_id": None,
+                                "melee_attack_until": 0.0,
+                                "melee_attack_ms_remaining": 0,
+                                "is_moving": False,
+                                "facing_left": False,
+                                "walk_animation_started_at": 0.0,
                                 "weapon_name": WEAPONS[DEFAULT_WEAPON_ID].name,
                                 "third_weapon_id": None,
                                 "magazine_ammo": WEAPONS[DEFAULT_WEAPON_ID].magazine_size,
@@ -828,14 +862,33 @@ def handle_client(conn, player_id):
                 weapon_id = DEFAULT_WEAPON_ID
             players[player_id]["weapon_id"] = weapon_id
             players[player_id]["weapon_name"] = WEAPONS[weapon_id].name
+            attack_weapon_id = client_data.get("melee_attack_weapon_id")
+            if (
+                attack_weapon_id not in MELEE_WEAPON_IDS
+                or attack_weapon_id not in (
+                    players[player_id].get("weapon_id"),
+                    players[player_id].get("third_weapon_id"),
+                )
+            ):
+                attack_weapon_id = None
             try:
                 attack_remaining = max(
                     0,
-                    min(300, int(client_data.get("melee_attack_remaining_ms", 0))),
+                    min(MELEE_ATTACK_DURATION_MS, int(client_data.get("melee_attack_remaining_ms", 0))),
                 )
             except (TypeError, ValueError):
                 attack_remaining = 0
-            players[player_id]["melee_attack_ms_remaining"] = attack_remaining
+            if attack_weapon_id is None or attack_remaining <= 0:
+                players[player_id]["melee_attack_weapon_id"] = None
+                players[player_id]["melee_attack_until"] = 0.0
+            else:
+                players[player_id]["melee_attack_weapon_id"] = attack_weapon_id
+                players[player_id]["melee_attack_until"] = now_monotonic + attack_remaining / 1000
+            moving = bool(client_data.get("is_moving", False))
+            if moving and not players[player_id].get("is_moving", False):
+                players[player_id]["walk_animation_started_at"] = now_monotonic
+            players[player_id]["is_moving"] = moving
+            players[player_id]["facing_left"] = bool(client_data.get("facing_left", False))
             players[player_id]["magazine_ammo"] = max(
                 0, client_data.get("magazine_ammo", players[player_id]["magazine_ammo"])
             )
@@ -1318,6 +1371,7 @@ def handle_client(conn, player_id):
                     )
                     events["damage_events"].append({
                         "event_id": events["next_damage_event_id"],
+                        "created_at": now_monotonic,
                         "attacker_id": attacker_id,
                         "target_id": linked_target_id,
                         "damage": linked_damage,
@@ -1458,9 +1512,15 @@ def handle_client(conn, player_id):
                     < players[attacker_id].get("plasma_charge_until", 0.0)
                 ):
                     continue
-                if hit_weapon_id == "scythe" and (
-                    players.get(attacker_id, {}).get("weapon_id") != "scythe"
-                    or players.get(attacker_id, {}).get("third_weapon_id") != "scythe"
+                if hit_weapon_id == "scythe" and not (
+                    (
+                        players.get(attacker_id, {}).get("weapon_id") == "scythe"
+                        and players.get(attacker_id, {}).get("third_weapon_id") == "scythe"
+                    )
+                    or (
+                        players.get(attacker_id, {}).get("melee_attack_weapon_id") == "scythe"
+                        and players.get(attacker_id, {}).get("melee_attack_until", 0.0) > now_monotonic
+                    )
                 ):
                     continue
                 scythe_explosion = False
@@ -1493,7 +1553,8 @@ def handle_client(conn, player_id):
                 is_bat_hit = (
                     attacker_id == player_id
                     and hit_weapon_id == "bat"
-                    and players[player_id].get("weapon_id") == "bat"
+                    and players[player_id].get("melee_attack_weapon_id") == "bat"
+                    and players[player_id].get("melee_attack_until", 0.0) > now_monotonic
                 )
                 stun_ms = max(0, int(hit_event.get("stun_ms", 0)))
                 previous_hp = target["hp"]
@@ -1516,6 +1577,7 @@ def handle_client(conn, player_id):
                     suicide_detonated = True
                 events["damage_events"].append({
                     "event_id": events["next_damage_event_id"],
+                    "created_at": now_monotonic,
                     "attacker_id": attacker_id,
                     "target_id": target_id,
                     "damage": damage,
@@ -1741,13 +1803,28 @@ def handle_client(conn, player_id):
                             or not 0 <= skill_y < mode_map_dimensions(mode)[1] * 32
                         ):
                             continue
-                        events["spectator_skill_events"].append({
+                        skill_event_request = skill_event
+                        skill_event = {
                             "event_id": events["next_spectator_skill_event_id"],
+                            "created_at": now_monotonic,
                             "player_id": player_id,
                             "skill": skill_name,
                             "x": skill_x,
                             "y": skill_y,
-                        })
+                        }
+                        target_x = skill_event_request.get("target_x")
+                        target_y = skill_event_request.get("target_y")
+                        if (
+                            isinstance(target_x, (int, float))
+                            and isinstance(target_y, (int, float))
+                            and math.isfinite(target_x)
+                            and math.isfinite(target_y)
+                            and 0 <= target_x < mode_map_dimensions(mode)[0] * 32
+                            and 0 <= target_y < mode_map_dimensions(mode)[1] * 32
+                        ):
+                            skill_event["target_x"] = target_x
+                            skill_event["target_y"] = target_y
+                        events["spectator_skill_events"].append(skill_event)
                         events["next_spectator_skill_event_id"] += 1
                     events["spectator_skill_events"][:] = events[
                         "spectator_skill_events"
@@ -1986,13 +2063,33 @@ def handle_client(conn, player_id):
             if pending_weapon_effects:
                 last_sent_weapon_effect_event_ids[mode] = pending_weapon_effects[-1]["event_id"]
             for snapshot_player_id, player in snapshot.items():
-                player["bullets"] = list(pending_bullets)
+                snapshot_now = time.monotonic()
+                player["melee_attack_ms_remaining"] = max(
+                    0, round((player.get("melee_attack_until", 0.0) - snapshot_now) * 1000)
+                )
+                player["walk_animation_elapsed_ms"] = (
+                    max(0, round((snapshot_now - player.get("walk_animation_started_at", snapshot_now)) * 1000))
+                    if player.get("is_moving") else 0
+                )
+                player["bullets"] = [
+                    {
+                        **bullet,
+                        "age_ms": max(0, round((time.monotonic() - bullet.get("created_at", time.monotonic())) * 1000)),
+                    }
+                    for bullet in pending_bullets
+                ]
                 player["flagdown_skill_rewards"] = (
                     list(player.get("flagdown_skill_rewards", []))
                     if snapshot_player_id == player_id
                     else []
                 )
-                player["spectator_skill_events"] = list(pending_skill_events)
+                player["spectator_skill_events"] = [
+                    {
+                        **event,
+                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
+                    }
+                    for event in pending_skill_events
+                ]
                 player["weapon_effect_events"] = [
                     {
                         **event,
@@ -2041,8 +2138,20 @@ def handle_client(conn, player_id):
                     if respawn_at is not None else 0
                 )
                 player["zone_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                player["kill_events"] = list(events["kill_events"][-12:])
-                player["damage_events"] = list(events["damage_events"][-32:])
+                player["kill_events"] = [
+                    {
+                        **event,
+                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
+                    }
+                    for event in events["kill_events"][-12:]
+                ]
+                player["damage_events"] = [
+                    {
+                        **event,
+                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
+                    }
+                    for event in events["damage_events"][-32:]
+                ]
                 scythe_mark = events["scythe_marks"].get(snapshot_player_id)
                 if scythe_mark and scythe_mark["expires_at"] <= now_monotonic:
                     events["scythe_marks"].pop(snapshot_player_id, None)

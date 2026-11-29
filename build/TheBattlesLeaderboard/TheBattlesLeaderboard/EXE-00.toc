@@ -67,7 +67,7 @@
  [],
  False,
  False,
- 1795942036,
+ 1795961627,
  [('runw.exe',
    'C:\\Users\\orior\\AppData\\Local\\Python\\pythoncore-3.14-64\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\runw.exe',
    'EXECUTABLE')],

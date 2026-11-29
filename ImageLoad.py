@@ -165,6 +165,7 @@ class Imageload:
             if frame is not None
         ]
         self.HpBar = self._load_image_file(self.root / "HpBar.png")
+        self.HealIcon = self._load_scaled_image("Heal_Icon.png", (40, 40))
         self.SkillWindow = self._load_image_file(self.root / "SkillWindow.png")
         self.QuickSlot = self._load_image_file(self.root / "QuickSlot.png")
         self.TpStatue = self._load_scaled_image("TpStatue.png", (64, 96))

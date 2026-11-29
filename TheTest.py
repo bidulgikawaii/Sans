@@ -1896,13 +1896,13 @@ def _draw_result_screen(title_text, color, elapsed):
         )
         table_left = ScreenX // 2 - 360
         header_y = ScreenY // 2 + 16
-        for label, x in (("순위", table_left + 34), ("닉네임", table_left + 150)):
+        for label, x in (("순위", table_left + 34), ("닉네임", table_left + 150), ("킬", table_left + 545)):
             header = KillFeedFont.render(label, True, (255, 235, 160))
             display.blit(header, (x, header_y - header.get_height() // 2))
-        stats_header = KillFeedFont.render("처치 / 사망", True, (255, 235, 160))
+        death_header = KillFeedFont.render("사망", True, (255, 235, 160))
         display.blit(
-            stats_header,
-            stats_header.get_rect(midright=(table_left + 696, header_y)),
+            death_header,
+            (table_left + 638, header_y - death_header.get_height() // 2),
         )
         previous_score = None
         displayed_rank = 0
@@ -1925,16 +1925,13 @@ def _draw_result_screen(title_text, color, elapsed):
             text_color = (255, 245, 190) if local_row or winner_row else (245, 245, 245)
             rank_text = KillFeedFont.render(f"{displayed_rank:>2}", True, text_color)
             name_text = KillFeedFont.render(str(name), True, text_color)
+            score_text = KillFeedFont.render(str(score), True, text_color)
             deaths = int(server_players.get(player_id, {}).get("death_count", 0))
-            stats_text = KillFeedFont.render(
-                f"{score} / {deaths}", True, text_color
-            )
+            deaths_text = KillFeedFont.render(str(deaths), True, text_color)
             display.blit(rank_text, (row_rect.left + 34, row_y - rank_text.get_height() // 2))
             display.blit(name_text, (row_rect.left + 150, row_y - name_text.get_height() // 2))
-            display.blit(
-                stats_text,
-                stats_text.get_rect(midright=(row_rect.right - 24, row_y)),
-            )
+            display.blit(score_text, (row_rect.right - 185, row_y - score_text.get_height() // 2))
+            display.blit(deaths_text, (row_rect.right - 82, row_y - deaths_text.get_height() // 2))
     elif is_flagdown_result:
         score_table = next(
             (
@@ -2004,15 +2001,15 @@ def _draw_result_screen(title_text, color, elapsed):
                     f"{rank:>2}.", True, text_color
                 )
                 name_text = KillFeedFont.render(name, True, text_color)
+                score_text = KillFeedFont.render(str(score), True, text_color)
                 deaths = int(server_players.get(player_id, {}).get("death_count", 0))
-                stats_text = KillFeedFont.render(
-                    f"{score} / {deaths}", True, text_color
-                )
+                deaths_text = KillFeedFont.render(str(deaths), True, text_color)
                 max_name_width = max(
                     1,
                     score_panel.width
                     - 70
-                    - stats_text.get_width()
+                    - score_text.get_width()
+                    - deaths_text.get_width()
                     - 58,
                 )
                 if name_text.get_width() > max_name_width:
@@ -2039,8 +2036,18 @@ def _draw_result_screen(title_text, color, elapsed):
                     (score_panel.left + 70, row_y),
                 )
                 display.blit(
-                    stats_text,
-                    stats_text.get_rect(midright=(score_panel.right - 18, row_y)),
+                    score_text,
+                    (
+                        score_panel.right
+                        - score_text.get_width()
+                        - deaths_text.get_width()
+                        - 34,
+                        row_y,
+                    ),
+                )
+                display.blit(
+                    deaths_text,
+                    (score_panel.right - deaths_text.get_width() - 18, row_y),
                 )
 
     guide_text = "Space: 다시 대기열 참가   ESC: 메인 메뉴"
@@ -2049,7 +2056,7 @@ def _draw_result_screen(title_text, color, elapsed):
         local_kills = int(local_stats.get("kill_count", 0))
         local_deaths = int(local_stats.get("death_count", 0))
         stats_text = GuiFont.render(
-            f"처치 / 사망  {local_kills} / {local_deaths}",
+            f"처치 {local_kills}  ·  사망 {local_deaths}",
             True,
             (255, 245, 210),
         )
@@ -2652,7 +2659,7 @@ def handle_key_event(event, _mouse_pos):
         return
 
     if event.key == pygame.K_F10:
-        if selected_game_mode == GAME_MODE_NORMAL:
+        if selected_game_mode == GAME_MODE_NORMAL or selected_game_mode == GAME_MODE_FLAGDOWN:
             debug_mode = False
             system_message = "일반전에서는 디버그 모드를 사용할 수 없습니다."
             return
@@ -3452,10 +3459,8 @@ def fire_plasma_cannon():
     # center of the character in every aim direction.
     muzzle_x = center_x
     muzzle_y = center_y
-    # The laser starts immediately and travels through map walls.
-    end_x = muzzle_x + math.cos(angle) * PLASMA_RANGE
-    end_y = muzzle_y + math.sin(angle) * PLASMA_RANGE
-    fires_at = now
+    end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, PLASMA_RANGE)
+    fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,
         "y1": muzzle_y,

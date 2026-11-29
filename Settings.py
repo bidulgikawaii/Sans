@@ -29,7 +29,7 @@ DEFAULT_KEY_BINDINGS = {
     "move_right": pygame.K_d,
     "sprint": pygame.K_LSHIFT,
     "dash": pygame.K_g,
-    "skill_inventory": pygame.K_b,
+    "skill_inventory": pygame.K_TAB,
     "healing_inventory": pygame.K_z,
     "use_healing": pygame.K_h,
     "reload": pygame.K_r,
@@ -51,7 +51,7 @@ RESERVED_KEYS = {
     pygame.K_F9,
     pygame.K_F1,
     pygame.K_F10,
-    pygame.K_TAB,
+    
     pygame.K_LEFT,
     pygame.K_RIGHT,
     pygame.K_f,

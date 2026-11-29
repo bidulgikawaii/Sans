@@ -3459,7 +3459,22 @@ def fire_plasma_cannon():
     # center of the character in every aim direction.
     muzzle_x = center_x
     muzzle_y = center_y
-    end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, PLASMA_RANGE)
+    map_width = TileGene.map_width * TileGene.tile_size
+    map_height = TileGene.map_height * TileGene.tile_size
+    beam_range = math.hypot(map_width, map_height)
+    edge_distances = []
+    direction_x, direction_y = math.cos(angle), math.sin(angle)
+    if direction_x > 0:
+        edge_distances.append((map_width - muzzle_x) / direction_x)
+    elif direction_x < 0:
+        edge_distances.append(-muzzle_x / direction_x)
+    if direction_y > 0:
+        edge_distances.append((map_height - muzzle_y) / direction_y)
+    elif direction_y < 0:
+        edge_distances.append(-muzzle_y / direction_y)
+    if edge_distances:
+        beam_range = min(beam_range, max(0, min(edge_distances)))
+    end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, beam_range)
     fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,
@@ -5055,6 +5070,10 @@ def GameFrame(practice_mode: bool = False):
         end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
         charging = now < beam["fires_at"]
         if not charging:
+            # Layer a broad cyan glow under the cannon artwork so the beam reads
+            # as a much larger laser across the full map distance.
+            pygame.draw.line(display, (30, 150, 255), start, end, max(12, round(46 * camera_zoom)))
+            pygame.draw.line(display, (150, 235, 255), start, end, max(5, round(18 * camera_zoom)))
             ion_frames = IML.GetIonCannonFrames()
             if ion_frames:
                 animation_elapsed = max(0, now - beam["fires_at"])

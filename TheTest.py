@@ -45,8 +45,10 @@ from PracticeView import PracticeView
 from MiniMap import MiniMap
 from SpectatorMode import SpectatorMode
 from GameRendering import (
+    WEAPON_DISPLAY_WORLD_SIZE,
     create_bat_launch,
     get_bat_launch_frame,
+    held_weapon_display_size,
     draw_ammo_status,
     draw_health_bar,
     draw_local_aim_ray,
@@ -67,7 +69,15 @@ from GameRendering import (
     tint_player_image,
     smooth_player_position,
 )
-from GameAudio import load_effect_sound, play_effect_sound, set_effect_volume
+from GameAudio import (
+    WEAPON_FIRE_SOUND_SEQUENCES,
+    WEAPON_RELOAD_SOUND_IDS,
+    load_effect_sound,
+    load_weapon_sounds,
+    play_effect_sound,
+    play_weapon_sound,
+    set_effect_volume,
+)
 from Zone import MagneticZone
 from GameModes import get_game_mode, get_game_modes
 from CombatMechanics import spirit_linked_body_damage
@@ -99,8 +109,6 @@ from NetworkClient import (
     reconnect_to_server,
 )
 
-WEAPON_DISPLAY_WORLD_SIZE = 54
-PLASMA_WEAPON_DISPLAY_SIZE = 128
 ION_CANNON_SOURCE_RATIO = 0.20
 
 
@@ -185,6 +193,7 @@ def get_map_world_size():
 GuiFont = get_game_font(30)
 KillFeedFont = get_game_font(20)
 BannerFont = get_game_font(54)
+EndCountdownFont = get_game_font(112)
 RuneAlertFont = get_game_font(24)
 _scaled_surface_cache = {}
 _flipped_surface_cache = {}
@@ -1195,15 +1204,13 @@ def collect_treasure(tile_position, from_bullet=False):
     return True
 
 
+skill_bomb_sound = load_effect_sound("skill_bomb.mp3")
 skill_sounds = {
-    "폭탄받아라!": load_effect_sound("skill_bomb.wav"),
-    "자폭": load_effect_sound("skill_bomb.wav"),
-    "매의 눈": load_effect_sound("skill_vision.wav"),
-    "보호막": load_effect_sound("skill_shield.wav"),
-    "은신": load_effect_sound("skill_stealth.wav"),
-    "텔포": load_effect_sound("skill_teleport.wav")
+    "폭탄받아라!": skill_bomb_sound,
+    "자폭": skill_bomb_sound,
 }
-chest_sound = load_effect_sound("chest_open.wav")
+chest_sound = None
+weapon_sounds = load_weapon_sounds()
 
 # 무기 설정을 기본값으로 사용하고, 스킬이 잠시 시야 모양만 덮어씁니다.
 vision_shapes = (VISION_CIRCLE, VISION_CONE, VISION_RECTANGLE, VISION_LINE)
@@ -2668,6 +2675,7 @@ def select_weapon(weapon_id):
     ):
         system_message = "게임 중에는 선택한 주무기, 권총, 칼, 4번 유니크 무기만 사용할 수 있습니다."
         return
+    was_bat_equipped = weapon_id == "bat" and weapon_state.weapon_id != "bat"
     if weapon_state.select(weapon_id):
         vision_shape_override = None
         visibility_polygon_cache.clear()
@@ -2676,6 +2684,8 @@ def select_weapon(weapon_id):
         knife_attack_until = 0
         screen_shake = 0
         system_message = f"무기 변경: {weapon_state.config.name}"
+        if was_bat_equipped:
+            play_weapon_sound(weapon_sounds, "bat_equip")
 
 
 def reload_weapon():
@@ -2696,6 +2706,9 @@ def reload_weapon():
 
     if weapon_state.start_reload():
         system_message = f"{weapon_state.config.name} 재장전 중..."
+        sound_id = WEAPON_RELOAD_SOUND_IDS.get(weapon_state.weapon_id)
+        if sound_id is not None:
+            play_weapon_sound(weapon_sounds, sound_id)
     else:
         system_message = "재장전할 탄환이 없습니다."
 
@@ -2727,27 +2740,45 @@ def activate_skill_or_reload(key):
 
 
 def remove_mine_or_ward_at_cursor():
-    """Remove the closest owned mine or ward near the aim point."""
+    """Remove the closest owned mine or ward under the mouse cursor."""
     global system_message
-    target_x, target_y = screen_to_world(
-        *get_aim_mouse_position(CameraPosX, CameraPosY), CameraPosX, CameraPosY, camera_zoom
-    )
+    target_x, target_y = get_mouse_world_position(CameraPosX, CameraPosY)
     max_distance = TileGene.tile_size * 1.5
     nearest_distance = max_distance
     nearest_mine = None
     nearest_ward_index = None
+    local_mine_removal = practice_mode_active or debug_mode
     for mine in active_mines:
+        if not isinstance(mine, dict):
+            continue
         if str(mine.get("owner_id")) != str(network.player_id):
             continue
         mine_id = mine.get("mine_id")
-        if mine_id is None and not (practice_mode_active or debug_mode):
+        if not local_mine_removal and (
+            not isinstance(mine_id, int)
+            or isinstance(mine_id, bool)
+            or mine_id <= 0
+        ):
             continue
-        distance = math.hypot(target_x - mine["x"], target_y - mine["y"])
+        try:
+            mine_x = float(mine["x"])
+            mine_y = float(mine["y"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(mine_x) or not math.isfinite(mine_y):
+            continue
+        distance = math.hypot(target_x - mine_x, target_y - mine_y)
         if distance <= nearest_distance:
             nearest_distance = distance
             nearest_mine = mine
             nearest_ward_index = None
-    for index, (ward_x, ward_y) in enumerate(wards):
+    for index, ward in enumerate(wards):
+        try:
+            ward_x, ward_y = map(float, ward)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(ward_x) or not math.isfinite(ward_y):
+            continue
         distance = math.hypot(target_x - ward_x, target_y - ward_y)
         if distance < nearest_distance:
             nearest_distance = distance
@@ -2755,11 +2786,15 @@ def remove_mine_or_ward_at_cursor():
             nearest_mine = None
     if nearest_mine is not None:
         mine_id = nearest_mine.get("mine_id")
-        if practice_mode_active or debug_mode:
+        if local_mine_removal:
             active_mines.remove(nearest_mine)
         elif mine_id not in pending_mine_removal_requests:
             pending_mine_removal_requests.append(mine_id)
-        system_message = "지뢰를 제거했습니다."
+            system_message = "지뢰 제거 요청을 보냈습니다."
+        else:
+            system_message = "지뢰 제거 요청을 이미 보냈습니다."
+        if local_mine_removal:
+            system_message = "지뢰를 제거했습니다."
         return
     if nearest_ward_index is not None:
         wards.pop(nearest_ward_index)
@@ -3012,6 +3047,8 @@ def fire_knife():
     animation = bat_animation if attack_weapon_id == "bat" else blade_animation
     if attack_weapon_id != "scythe":
         animation.start(attack_started_at)
+    if attack_weapon_id == "bat":
+        play_weapon_sound(weapon_sounds, "bat_swing")
 
     center_x, center_y = get_player_world_center(
         my_player.X,
@@ -3114,6 +3151,7 @@ def fire_knife():
                 )
                 if launch is not None:
                     training_dummy.Hp = 0
+                    play_weapon_sound(weapon_sounds, "bat_kill")
                     training_dummy.respawn_at = (
                         launch["started_at"] + launch["duration"]
                     )
@@ -3876,6 +3914,9 @@ def fire_bullet():
     weapon_fire_until = animation_started_at + WEAPON_FIRE_ANIMATION_MS
     weapon_smoke_until = animation_started_at + WEAPON_SMOKE_ANIMATION_MS
     particles.emit(muzzle_x, muzzle_y, (255, 220, 100), count=10, speed=70, lifetime=220, size=4)
+    sound_sequence = WEAPON_FIRE_SOUND_SEQUENCES.get(weapon_state.weapon_id)
+    if sound_sequence is not None:
+        play_weapon_sound(weapon_sounds, *sound_sequence)
 
     for _ in range(config.pellets):
         shot_angle = base_angle + math.radians(random.uniform(-config.spread_degrees, config.spread_degrees))
@@ -4905,6 +4946,7 @@ def GameFrame(practice_mode: bool = False):
                     "started_at": now - event_age_ms,
                 })
                 if kill_event.get("cause") == "bat":
+                    play_weapon_sound(weapon_sounds, "bat_kill")
                     launch = create_bat_launch(
                         kill_event,
                         TileGene.map_width * TileGene.tile_size,
@@ -5250,10 +5292,8 @@ def GameFrame(practice_mode: bool = False):
     weapon_image = weapon_image or IML.GetShotGun()
     if weapon_state.weapon_id == "pistol":
         weapon_image = _flip_cached(weapon_image, True, False)
-    held_weapon_size = (
-        PLASMA_WEAPON_DISPLAY_SIZE
-        if weapon_state.weapon_id == "plasma_cannon"
-        else camera_zoom * WEAPON_DISPLAY_WORLD_SIZE
+    held_weapon_size = held_weapon_display_size(
+        weapon_state.weapon_id, camera_zoom
     )
     weapon_display_zoom = held_weapon_size / max(
         1, weapon_image.get_width(), weapon_image.get_height()
@@ -6350,10 +6390,8 @@ def GameFrame(practice_mode: bool = False):
             if other_weapon_image is not None:
                 if server_weapon_id == "pistol":
                     other_weapon_image = _flip_cached(other_weapon_image, True, False)
-                held_weapon_size = (
-                    PLASMA_WEAPON_DISPLAY_SIZE
-                    if server_weapon_id == "plasma_cannon"
-                    else camera_zoom * WEAPON_DISPLAY_WORLD_SIZE
+                held_weapon_size = held_weapon_display_size(
+                    server_weapon_id, camera_zoom
                 )
                 weapon_display_zoom = held_weapon_size / max(
                     1, other_weapon_image.get_width(), other_weapon_image.get_height()
@@ -7398,46 +7436,18 @@ def GameFrame(practice_mode: bool = False):
             )
     if end_countdown_remaining_ms is not None and end_countdown_remaining_ms <= 10_000:
         seconds_left = (end_countdown_remaining_ms + 999) // 1000
-        countdown_label = (
-            f"게임 종료까지 {seconds_left}초"
-            if seconds_left
-            else "게임 종료"
+        countdown_color = (
+            (255, 225, 165) if seconds_left <= 3 else (255, 185, 175)
         )
-        countdown_text = GuiFont.render(
-            countdown_label,
-            True,
-            (255, 225, 165) if seconds_left <= 3 else (255, 185, 175),
+        countdown_text = EndCountdownFont.render(
+            str(seconds_left), True, countdown_color
         )
-        countdown_panel = pygame.Surface(
-            (max(320, countdown_text.get_width() + 48), countdown_text.get_height() + 28),
-            pygame.SRCALPHA,
+        countdown_rect = countdown_text.get_rect(
+            center=(ScreenX // 2, ScreenY // 2)
         )
-        pygame.draw.rect(
-            countdown_panel,
-            (25, 14, 22, 220),
-            countdown_panel.get_rect(),
-            border_radius=14,
-        )
-        border_color = (
-            (255, 190, 105, 245)
-            if seconds_left <= 3
-            else (245, 115, 120, 230)
-        )
-        pygame.draw.rect(
-            countdown_panel,
-            border_color,
-            countdown_panel.get_rect(),
-            width=2,
-            border_radius=14,
-        )
-        countdown_panel_rect = countdown_panel.get_rect(
-            center=(ScreenX // 2, ScreenY // 2 - 120)
-        )
-        display.blit(countdown_panel, countdown_panel_rect)
-        display.blit(
-            countdown_text,
-            countdown_text.get_rect(center=countdown_panel_rect.center),
-        )
+        shadow = EndCountdownFont.render(str(seconds_left), True, (30, 20, 24))
+        display.blit(shadow, countdown_rect.move(4, 5))
+        display.blit(countdown_text, countdown_rect)
 
     unique_message = ""
     if unique_warning is not None:

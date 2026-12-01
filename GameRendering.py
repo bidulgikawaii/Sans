@@ -17,6 +17,20 @@ _damage_text_surfaces = {}
 _skill_range_surfaces = {}
 _HEALTH_FRAME_COLOR = pygame.Color("gray20")
 _HEALTH_COLORS = (pygame.Color("green"), pygame.Color("yellow"), pygame.Color("red"))
+WEAPON_DISPLAY_WORLD_SIZE = 54
+GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE = 66
+PLASMA_WEAPON_DISPLAY_SIZE = 128
+
+
+def held_weapon_display_size(weapon_id, zoom):
+    if weapon_id == "plasma_cannon":
+        return PLASMA_WEAPON_DISPLAY_SIZE
+    world_size = (
+        GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE
+        if weapon_id == "Revolver_golden"
+        else WEAPON_DISPLAY_WORLD_SIZE
+    )
+    return zoom * world_size
 
 
 def smooth_player_position(position_cache, player_id, target_x, target_y, factor=0.35):

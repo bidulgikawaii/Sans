@@ -1,9 +1,12 @@
 import pygame
-from Config import MAIN_SCREEN_BACKGROUND_COLOR
+from Config import (
+    GAME_MODE_FLAGDOWN,
+    FLAGDOWN_TEAM_SPAWN_TILES,
+    MAIN_SCREEN_BACKGROUND_COLOR,
+)
 from FontAssets import get_game_font
 from Settings import MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN
 from GameModes import get_game_mode, get_game_modes
-from Config import GAME_MODE_FLAGDOWN
 from Settings import KEY_ACTION_LABELS
 
 
@@ -237,24 +240,69 @@ class MainScreenRenderer:
 
     def draw_loading(self, lobby_status, selected_game_mode, max_players):
         self._draw_background()
-        profile, profile_rect = self._center_rect("GameStart", 150)
+        if not isinstance(lobby_status, dict):
+            lobby_status = {}
+        compact = self.screen_height < 850
+        layout = (
+            {
+                "profile": 58,
+                "title": 132,
+                "count": 174,
+                "ready": 207,
+                "confirm": 238,
+                "mode": 272,
+                "status": 303,
+                "host": 333,
+                "map_title": 365,
+                "map_buttons": 386,
+                "team_title": 461,
+                "team_top": 484,
+            }
+            if compact
+            else {
+                "profile": 150,
+                "title": 280,
+                "count": 390,
+                "ready": 440,
+                "confirm": 480,
+                "mode": 530,
+                "status": 570,
+                "host": 605,
+                "map_title": 638,
+                "map_buttons": 660,
+                "team_title": self.screen_height - 343,
+                "team_top": self.screen_height - 320,
+            }
+        )
+        profile, profile_rect = self._center_rect("GameStart", layout["profile"])
         self.surface.blit(profile, profile_rect)
-        title = self.font.render("게임 로딩", True, (255, 255, 255))
-        self.surface.blit(title, title.get_rect(center=(self.screen_width // 2, 280)))
-        count_text = self.font.render(
-            f"플레이어 {lobby_status.get('count', 0)} / {lobby_status.get('max_players', max_players)}",
+        lobby_font = get_game_font(24) if compact else self.font
+        title = lobby_font.render("게임 로딩", True, (255, 255, 255))
+        self.surface.blit(
+            title, title.get_rect(center=(self.screen_width // 2, layout["title"]))
+        )
+        player_count = lobby_status.get("count", 0)
+        player_limit = lobby_status.get("max_players", max_players)
+        count_text = lobby_font.render(
+            f"플레이어 {player_count} / {player_limit}",
             True,
             (255, 255, 255),
         )
-        self.surface.blit(count_text, count_text.get_rect(center=(self.screen_width // 2, 390)))
+        self.surface.blit(
+            count_text,
+            count_text.get_rect(center=(self.screen_width // 2, layout["count"])),
+        )
         ready_count = lobby_status.get("ready_count", 0)
-        ready_text = self.font.render(
-            f"확인 인원: {ready_count} / {max(1, lobby_status.get('count', 0))}",
+        ready_text = lobby_font.render(
+            f"확인 인원: {ready_count} / {max(1, player_count)}",
             True,
             (180, 235, 255),
         )
-        self.surface.blit(ready_text, ready_text.get_rect(center=(self.screen_width // 2, 440)))
-        confirm_text = self.font.render(
+        self.surface.blit(
+            ready_text,
+            ready_text.get_rect(center=(self.screen_width // 2, layout["ready"])),
+        )
+        confirm_text = lobby_font.render(
             (
                 "확인됨 · Space를 눌러 취소"
                 if lobby_status.get("confirmed", False)
@@ -271,7 +319,10 @@ class MainScreenRenderer:
             True,
             (120, 255, 160) if lobby_status.get("confirmed", False) else (220, 220, 220),
         )
-        self.surface.blit(confirm_text, confirm_text.get_rect(center=(self.screen_width // 2, 480)))
+        self.surface.blit(
+            confirm_text,
+            confirm_text.get_rect(center=(self.screen_width // 2, layout["confirm"])),
+        )
         mode_name = get_game_mode(selected_game_mode).label
         countdown_ms = lobby_status.get("countdown_ms", 0)
         if lobby_status.get("accepted") is False:
@@ -290,46 +341,79 @@ class MainScreenRenderer:
                 if not lobby_status.get("can_confirm", False)
                 else "스페이스를 눌러 인원 확인"
             ) if not lobby_status.get("started") else "게임 시작 중..."
-        mode_text = self.font.render(mode_name, True, (255, 220, 120))
-        status_text = self.font.render(status_name, True, (220, 220, 220))
-        self.surface.blit(mode_text, mode_text.get_rect(center=(self.screen_width // 2, 530)))
-        self.surface.blit(status_text, status_text.get_rect(center=(self.screen_width // 2, 570)))
+        mode_text = lobby_font.render(mode_name, True, (255, 220, 120))
+        status_text = lobby_font.render(status_name, True, (220, 220, 220))
+        self.surface.blit(
+            mode_text,
+            mode_text.get_rect(center=(self.screen_width // 2, layout["mode"])),
+        )
+        self.surface.blit(
+            status_text,
+            status_text.get_rect(center=(self.screen_width // 2, layout["status"])),
+        )
 
         controls = {"maps": {}, "teams": {}}
         host_id = lobby_status.get("host_id")
+        players = lobby_status.get("players", ())
+        if not isinstance(players, (list, tuple)):
+            players = ()
+        players = [player for player in players if isinstance(player, dict)]
         host = next(
-            (player for player in lobby_status.get("players", ()) if player.get("id") == host_id),
+            (
+                player for player in players
+                if player.get("id") is not None
+                and host_id is not None
+                and str(player.get("id")) == str(host_id)
+            ),
             None,
         )
         host_name = host.get("name", "미정") if host else "미정"
-        host_text = self.font.render(
+        host_text = lobby_font.render(
             f"이번 경기 랜덤 방장: {host_name}"
             + (" · 1~3 키로 맵 선택" if lobby_status.get("is_host") else ""),
             True,
             (255, 220, 120),
         )
-        self.surface.blit(host_text, host_text.get_rect(center=(self.screen_width // 2, 605)))
-        map_title = self.font.render(
+        self.surface.blit(
+            host_text,
+            host_text.get_rect(center=(self.screen_width // 2, layout["host"])),
+        )
+        map_title = get_game_font(22).render(
             "맵 크기 투표 · 마우스로 선택 (방장은 1~3 키도 가능)",
             True,
             (235, 240, 250),
         )
-        self.surface.blit(map_title, map_title.get_rect(center=(self.screen_width // 2, 635)))
+        self.surface.blit(
+            map_title,
+            map_title.get_rect(center=(self.screen_width // 2, layout["map_title"])),
+        )
         options = lobby_status.get("map_options", ())
-        button_width = min(220, (self.screen_width - 100 - 36) // 3)
+        if not isinstance(options, (list, tuple)):
+            options = ()
+        options = [option for option in options if isinstance(option, dict)]
         button_gap = 18
+        button_width = min(
+            260,
+            max(1, (self.screen_width - 80 - button_gap * max(0, len(options) - 1))
+                // max(1, len(options))),
+        )
         total_width = len(options) * button_width + max(0, len(options) - 1) * button_gap
         first_x = (self.screen_width - total_width) // 2
+        map_button_height = 54 if compact else 58
+        map_font = get_game_font(22 if compact else 26)
         for index, option in enumerate(options):
             rect = pygame.Rect(
-                first_x + index * (button_width + button_gap), 660, button_width, 58
+                first_x + index * (button_width + button_gap),
+                layout["map_buttons"],
+                button_width,
+                map_button_height,
             )
             selected = option.get("id") == lobby_status.get("selected_map")
             border = (255, 220, 120) if selected else (90, 120, 150)
-            pygame.draw.rect(self.surface, (22, 34, 52), rect, border_radius=6)
-            pygame.draw.rect(self.surface, border, rect, 2, border_radius=6)
+            pygame.draw.rect(self.surface, (20, 32, 50), rect, border_radius=10)
+            pygame.draw.rect(self.surface, border, rect, 2, border_radius=10)
             vote_marker = " · 내 투표" if option.get("id") == lobby_status.get("map_vote") else ""
-            label = self.font.render(
+            label = map_font.render(
                 f"{index + 1}. {option.get('label', '맵')}  {option.get('votes', 0)}표{vote_marker}",
                 True,
                 (255, 235, 170) if selected else (225, 235, 245),
@@ -338,61 +422,220 @@ class MainScreenRenderer:
             controls["maps"][option.get("id")] = rect
 
         if selected_game_mode == GAME_MODE_FLAGDOWN:
-            counts = lobby_status.get("team_counts", {})
             own_team = lobby_status.get("team_id")
-            team_title = self.font.render("팀 선택", True, (235, 240, 250))
-            self.surface.blit(team_title, team_title.get_rect(center=(self.screen_width // 2, 745)))
-            team_specs = ((0, "청팀", (90, 180, 255)), (1, "홍팀", (255, 110, 125)))
-            team_gap = 24
-            team_width = min(280, (self.screen_width - 80 - team_gap) // 2)
-            team_start_x = (self.screen_width - team_width * 2 - team_gap) // 2
-            for index, (team_id, label, color) in enumerate(team_specs):
-                rect = pygame.Rect(
-                    team_start_x + index * (team_width + team_gap), 772, team_width, 58
-                )
-                pygame.draw.rect(self.surface, (22, 34, 52), rect, border_radius=6)
-                pygame.draw.rect(
-                    self.surface, color if own_team == team_id else (90, 120, 150),
-                    rect, 2, border_radius=6,
-                )
-                text = self.font.render(
-                    f"{label}  {counts.get(team_id, 0)}명", True, color
-                )
-                self.surface.blit(text, text.get_rect(center=rect.center))
-                controls["teams"][team_id] = rect
-
-            roster_width = min(320, (self.screen_width - 100 - 36) // 3)
-            roster_gap = 18
-            roster_total = roster_width * 3 + roster_gap * 2
-            roster_start = (self.screen_width - roster_total) // 2
+            team_title = get_game_font(20 if compact else 24).render(
+                "팀 선택 · 버튼을 눌러 참가, 현재 팀 재클릭 시 대기열 이동",
+                True,
+                (235, 240, 250),
+            )
+            self.surface.blit(
+                team_title,
+                team_title.get_rect(center=(self.screen_width // 2, layout["team_title"])),
+            )
+            team_gap = 16
+            side_margin = min(80, max(24, self.screen_width // 12))
+            team_width = min(
+                460,
+                max(1, (self.screen_width - side_margin * 2 - team_gap * 2) // 3),
+            )
+            team_total = team_width * 3 + team_gap * 2
+            team_start_x = (self.screen_width - team_total) // 2
+            team_top = layout["team_top"]
+            team_bottom_margin = 18 if compact else 22
+            team_height = max(120, self.screen_height - team_top - team_bottom_margin)
+            heading_font = get_game_font(22 if compact else 28)
+            action_font = get_game_font(18 if compact else 22)
+            roster_font = get_game_font(16 if compact else 21)
+            action_height = 32 if compact else 40
+            roster_top = team_top + (76 if compact else 92)
+            row_step = 21 if compact else 28
             roster_columns = (
                 (0, "청팀", (90, 180, 255)),
-                (None, "대기 인원", (210, 220, 230)),
+                (None, "대기 인원", (205, 215, 230)),
                 (1, "홍팀", (255, 110, 125)),
             )
-            roster_font = get_game_font(22)
-            players = lobby_status.get("players", ())
-            for column, (team_id, heading, color) in enumerate(roster_columns):
-                heading_text = self.font.render(heading, True, color)
-                heading_rect = heading_text.get_rect(
-                    midtop=(roster_start + column * (roster_width + roster_gap) + roster_width // 2, 845)
-                )
-                self.surface.blit(heading_text, heading_rect)
-                team_players = [
-                    player for player in players if player.get("team_id") == team_id
+            team_players = {
+                team_id: [
+                    player for player in players
+                    if player.get("team_id") == team_id
                 ]
-                for row, player in enumerate(team_players[:6]):
-                    marker = "확인" if player.get("confirmed") else "대기"
-                    host_marker = "★ " if player.get("id") == host_id else ""
-                    player_name = str(player.get("name", "플레이어"))[:10]
-                    text = roster_font.render(
-                        f"{host_marker}{player_name} · {marker}", True, color
+                for team_id, _, _ in roster_columns
+            }
+            own_player_id = lobby_status.get("player_id")
+            panel_background = (14, 24, 39)
+            row_background = (22, 34, 51)
+            for column, (team_id, heading, color) in enumerate(roster_columns):
+                panel = pygame.Rect(
+                    team_start_x + column * (team_width + team_gap),
+                    team_top,
+                    team_width,
+                    team_height,
+                )
+                selected = own_team == team_id
+                border_color = color if selected else (55, 75, 99)
+                pygame.draw.rect(
+                    self.surface, panel_background, panel, border_radius=12
+                )
+                pygame.draw.rect(
+                    self.surface,
+                    border_color,
+                    panel,
+                    3 if selected else 1,
+                    border_radius=12,
+                )
+                accent = pygame.Rect(panel.x + 1, panel.y + 1, panel.width - 2, 5)
+                pygame.draw.rect(
+                    self.surface, color, accent, border_top_left_radius=10,
+                    border_top_right_radius=10,
+                )
+                group = team_players[team_id]
+                heading_surface = heading_font.render(heading, True, color)
+                self.surface.blit(
+                    heading_surface,
+                    heading_surface.get_rect(
+                        midleft=(panel.x + 16, panel.y + (25 if compact else 30))
+                    ),
+                )
+                capacity = (
+                    len(FLAGDOWN_TEAM_SPAWN_TILES[team_id])
+                    if team_id in FLAGDOWN_TEAM_SPAWN_TILES
+                    else None
+                )
+                count_label = (
+                    f"{len(group)}명" if capacity is None
+                    else f"{len(group)} / {capacity}명"
+                )
+                count_surface = get_game_font(18).render(
+                    count_label, True, (175, 190, 210)
+                )
+                self.surface.blit(
+                    count_surface,
+                    count_surface.get_rect(
+                        midright=(panel.right - 14, panel.y + (25 if compact else 30))
+                    ),
+                )
+                action_rect = pygame.Rect(
+                    panel.x + 12,
+                    panel.y + (39 if compact else 46),
+                    panel.width - 24,
+                    action_height,
+                )
+                is_current_team = own_team == team_id
+                is_full = (
+                    team_id in FLAGDOWN_TEAM_SPAWN_TILES
+                    and len(group) >= capacity
+                    and not is_current_team
+                )
+                if team_id is None:
+                    action_label = "현재 대기 중" if is_current_team else "대기열로 이동"
+                elif is_full:
+                    action_label = "정원 초과"
+                elif is_current_team:
+                    action_label = "현재 팀 · 클릭해 대기열로 이동"
+                else:
+                    action_label = "참가하기"
+                hovered = action_rect.collidepoint(pygame.mouse.get_pos())
+                button_color = (
+                    (34, 50, 70) if is_full else
+                    (48, 76, 104) if hovered else (29, 45, 64)
+                )
+                pygame.draw.rect(
+                    self.surface, button_color, action_rect, border_radius=7
+                )
+                pygame.draw.rect(
+                    self.surface,
+                    color if not is_full else (75, 88, 104),
+                    action_rect,
+                    2,
+                    border_radius=7,
+                )
+                action_surface = action_font.render(
+                    action_label,
+                    True,
+                    (135, 150, 170) if is_full else (235, 242, 250),
+                )
+                self.surface.blit(
+                    action_surface, action_surface.get_rect(center=action_rect.center)
+                )
+                controls["teams"][team_id] = action_rect
+                visible_players = group[:12] if team_id is None else group[:6]
+                for row, player in enumerate(visible_players):
+                    if team_id is None:
+                        player_column, row_index = divmod(row, 6)
+                        row_width = (panel.width - 30) // 2
+                        row_x = (
+                            panel.x + 10 + player_column * (row_width + 10)
+                        )
+                    else:
+                        row_index = row
+                        row_width = panel.width - 20
+                        row_x = panel.x + 10
+                    row_rect = pygame.Rect(
+                        row_x,
+                        roster_top + row_index * row_step,
+                        row_width,
+                        row_step - 2,
                     )
-                    rect = pygame.Rect(
-                        roster_start + column * (roster_width + roster_gap),
-                        878 + row * 29,
-                        roster_width,
-                        27,
+                    if row % 2 == 0:
+                        pygame.draw.rect(
+                            self.surface,
+                            row_background,
+                            row_rect,
+                            border_radius=4,
+                        )
+                    player_id = player.get("id")
+                    is_self = (
+                        own_player_id is not None
+                        and player_id is not None
+                        and str(own_player_id) == str(player_id)
                     )
-                    self.surface.blit(text, text.get_rect(midleft=(rect.x + 8, rect.centery)))
+                    player_name = str(player.get("name") or "플레이어").strip()
+                    is_host = (
+                        host_id is not None
+                        and player_id is not None
+                        and str(host_id) == str(player_id)
+                    )
+                    prefix = "★ " if is_host else "▶ " if is_self else ""
+                    suffix = " (나)" if is_self else ""
+                    name_text = prefix + player_name + suffix
+                    name_max_width = max(20, row_rect.width - 76)
+                    while player_name and roster_font.size(name_text)[0] > name_max_width:
+                        player_name = player_name[:-1]
+                        name_text = prefix + player_name.rstrip() + "…" + suffix
+                    if roster_font.size(name_text)[0] > name_max_width:
+                        name_text = "…"
+                    name_surface = roster_font.render(
+                        name_text, True, (255, 235, 175) if is_self else color
+                    )
+                    self.surface.blit(
+                        name_surface,
+                        name_surface.get_rect(midleft=(row_rect.x + 7, row_rect.centery)),
+                    )
+                    ready = bool(player.get("confirmed", False))
+                    status_color = (100, 235, 150) if ready else (145, 160, 180)
+                    pygame.draw.circle(
+                        self.surface,
+                        status_color,
+                        (row_rect.right - 48, row_rect.centery),
+                        4,
+                    )
+                    status_surface = get_game_font(15).render(
+                        "확정" if ready else "대기", True, status_color
+                    )
+                    self.surface.blit(
+                        status_surface,
+                        status_surface.get_rect(midright=(row_rect.right - 7, row_rect.centery)),
+                    )
+                if not group:
+                    empty_surface = get_game_font(18).render(
+                        "아직 인원이 없습니다",
+                        True,
+                        (125, 145, 170),
+                    )
+                    self.surface.blit(
+                        empty_surface,
+                        empty_surface.get_rect(
+                            center=(panel.centerx, roster_top + row_step // 2)
+                        ),
+                    )
         return controls

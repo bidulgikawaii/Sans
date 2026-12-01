@@ -116,8 +116,9 @@ class LobbyTests(unittest.TestCase):
         self.lobby.set_team("bravo", 0)
         self.lobby.set_ready("alpha", True)
 
-        roster = self.lobby.status("bravo")["players"]
-
+        status = self.lobby.status("bravo")
+        roster = status["players"]
+        self.assertEqual(status["player_id"], "bravo")
         self.assertEqual(roster[0]["name"], "이름_alpha")
         self.assertEqual(roster[0]["team_id"], 1)
         self.assertTrue(roster[0]["confirmed"])

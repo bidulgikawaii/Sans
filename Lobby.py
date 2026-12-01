@@ -437,6 +437,7 @@ class LobbyState:
             "map_vote": self.map_votes[mode].get(player_id) if player_id is not None else None,
             "host_id": self.host_ids[mode],
             "is_host": player_id is not None and player_id == self.host_ids[mode],
+            "player_id": player_id,
             "players": [
                 {
                     "id": active_id,

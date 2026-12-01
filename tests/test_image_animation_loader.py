@@ -8,7 +8,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 import pygame
 
 from ImageLoad import Imageload
-from GameRendering import tint_player_image
+from GameRendering import held_weapon_display_size, tint_player_image
 
 
 class ImageAnimationLoaderTests(unittest.TestCase):
@@ -53,6 +53,7 @@ class ImageAnimationLoaderTests(unittest.TestCase):
     def test_missing_weapon_and_skill_images_fall_back_to_plasma_gun(self):
         loader = Imageload.__new__(Imageload)
         loader.PlasmaGun = pygame.Surface((128, 64))
+        loader.GoldenRevolver = pygame.Surface((96, 56))
         loader.PlasmaSkillIcon = pygame.Surface((32, 32))
         loader.ShotGun = [pygame.Surface((48, 48))]
         loader.HBlade = [pygame.Surface((48, 48))]
@@ -60,6 +61,10 @@ class ImageAnimationLoaderTests(unittest.TestCase):
 
         self.assertIs(loader.GetWeaponImage("missing_weapon"), loader.PlasmaGun)
         self.assertIs(loader.GetWeaponImage(None), loader.PlasmaGun)
+        self.assertIs(
+            loader.GetWeaponImage("Revolver_golden"),
+            loader.GoldenRevolver,
+        )
         self.assertIs(loader.GetWeaponImage("knife"), loader.HBlade[0])
         self.assertIs(loader.GetWeaponImage("shotgun"), loader.ShotGun[0])
         self.assertEqual(loader.GetSkillIcon("missing_skill").get_size(), (32, 32))
@@ -96,6 +101,15 @@ class ImageAnimationLoaderTests(unittest.TestCase):
 
         self.assertEqual(tinted.get_at((0, 0)), pygame.Color(255, 0, 0, 128))
         self.assertEqual(image.get_at((0, 0)), pygame.Color(255, 255, 255, 128))
+
+    def test_golden_revolver_held_size_is_visible_for_local_and_remote_rendering(self):
+        standard_size = held_weapon_display_size("pistol", 1.0)
+        golden_size = held_weapon_display_size("Revolver_golden", 1.0)
+
+        self.assertGreater(golden_size, standard_size)
+        self.assertEqual(golden_size, 66)
+        self.assertEqual(held_weapon_display_size("Revolver_golden", 0.5), 33)
+        self.assertEqual(held_weapon_display_size("plasma_cannon", 0.5), 128)
 
 
 if __name__ == "__main__":

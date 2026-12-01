@@ -1,6 +1,6 @@
 {
   "mouse_sensitivity": 6.0,
-  "sound_volume": 0.0,
+  "sound_volume": 1.0,
   "owned_skills_only": true,
   "key_bindings": {
     "move_up": 119,
@@ -12,6 +12,8 @@
     "skill_inventory": 9,
     "healing_inventory": 108,
     "use_healing": 104,
+    "skill_action": 102,
+    "toggle_minimap": 109,
     "reload": 114,
     "slot_q": 113,
     "slot_e": 101,

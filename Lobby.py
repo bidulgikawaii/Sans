@@ -6,7 +6,12 @@ from Config import (
     GAME_MODE_FLAGDOWN,
     GAME_MODE_NORMAL,
     FLAGDOWN_TEAM_SPAWN_TILES,
+    FLAGDOWN_MAP_HEIGHT_TILES,
+    FLAGDOWN_MAP_WIDTH_TILES,
     LOBBY_START_DELAY_MS,
+    MAP_HEIGHT_TILES,
+    MAP_SIZE_OPTIONS,
+    MAP_WIDTH_TILES,
     MAX_PLAYERS,
 )
 from GameModes import get_game_mode, get_game_modes, is_game_mode_registered
@@ -27,6 +32,7 @@ class LobbyState:
         self.world_weather = {mode_id: None for mode_id in self.started}
         self.map_options = {mode_id: [] for mode_id in self.started}
         self.map_votes = {mode_id: {} for mode_id in self.started}
+        self.host_ids = {mode_id: None for mode_id in self.started}
         # Player ID is the key so team lookup stays direct and stable for the match.
         self.team_assignments = {}
         self.team_preferences = {}
@@ -41,7 +47,17 @@ class LobbyState:
             len(player_ids) >= get_game_mode(mode).min_players
             and bool(player_ids)
             and player_ids.issubset(self.ready_players)
+            and self._teams_ready(mode)
         )
+
+    def _teams_ready(self, mode):
+        if mode != GAME_MODE_FLAGDOWN:
+            return True
+        player_ids = self._player_ids(mode)
+        if not player_ids or not player_ids.issubset(self.team_preferences):
+            return False
+        teams = {self.team_preferences[player_id] for player_id in player_ids}
+        return teams == {0, 1}
 
     def _refresh_start_countdown(self, mode):
         if self.started[mode]:
@@ -69,13 +85,6 @@ class LobbyState:
                     for player_id, team_id in self.team_preferences.items()
                     if player_id in self.match_player_ids[mode]
                 }
-                for player_id in sorted(self.match_player_ids[mode]):
-                    if player_id not in assignments:
-                        counts = (
-                            list(assignments.values()).count(0),
-                            list(assignments.values()).count(1),
-                        )
-                        assignments[player_id] = 0 if counts[0] <= counts[1] else 1
                 self.team_assignments = assignments
 
     def join(self, player_id, mode, debug_enabled=False, player_name=None):
@@ -98,20 +107,37 @@ class LobbyState:
             self.match_player_ids[current_mode].discard(player_id)
             self.map_votes[current_mode].pop(player_id, None)
             self.team_preferences.pop(player_id, None)
+            self._refresh_host(current_mode)
         self.modes[player_id] = mode
+        if current_mode != mode:
+            self._refresh_host(mode)
         if player_name:
             self.player_names[player_id] = str(player_name)[:16]
         if self.world_seeds[mode] is None:
             first_seed = random.SystemRandom().getrandbits(32)
+            size_options = (
+                tuple(
+                    {
+                        "size": "fixed",
+                        "label": f"전장 {index + 1}",
+                        "width": FLAGDOWN_MAP_WIDTH_TILES,
+                        "height": FLAGDOWN_MAP_HEIGHT_TILES,
+                    }
+                    for index in range(3)
+                )
+                if mode == GAME_MODE_FLAGDOWN
+                else MAP_SIZE_OPTIONS
+            )
             self.map_options[mode] = [
                 {
                     "id": f"map_{index + 1}",
-                    "label": f"맵 {index + 1}",
+                    **size_option,
                     "seed": first_seed + index,
                 }
-                for index in range(3)
+                for index, size_option in enumerate(size_options)
             ]
-            self.world_seeds[mode] = first_seed
+            default_index = 0 if mode == GAME_MODE_FLAGDOWN else 1
+            self.world_seeds[mode] = self.map_options[mode][default_index]["seed"]
             self.world_weather[mode] = random.SystemRandom().choice(("rain", "snow"))
         return True
 
@@ -133,10 +159,20 @@ class LobbyState:
             mode != GAME_MODE_FLAGDOWN
             or self.started[mode]
             or self.start_at[mode] is not None
-            or isinstance(team_id, bool)
-            or team_id not in (0, 1)
+            or (
+                team_id is not None
+                and (
+                    isinstance(team_id, bool)
+                    or team_id not in (0, 1)
+                )
+            )
         ):
             return False
+        if team_id is None:
+            self.team_preferences.pop(player_id, None)
+            self.ready_players.discard(player_id)
+            self._refresh_start_countdown(mode)
+            return True
         selected_count = sum(
             selected_team == team_id and selected_id != player_id
             for selected_id, selected_team in self.team_preferences.items()
@@ -144,7 +180,16 @@ class LobbyState:
         if selected_count >= len(FLAGDOWN_TEAM_SPAWN_TILES[team_id]):
             return False
         self.team_preferences[player_id] = team_id
+        self.ready_players.discard(player_id)
+        self._refresh_start_countdown(mode)
         return True
+
+    def _refresh_host(self, mode):
+        player_ids = sorted(self._player_ids(mode))
+        if not player_ids:
+            self.host_ids[mode] = None
+        else:
+            self.host_ids[mode] = random.choice(player_ids)
 
     def _refresh_world_seed(self, mode):
         options = self.map_options[mode]
@@ -154,14 +199,48 @@ class LobbyState:
             option["id"]: sum(vote == option["id"] for vote in self.map_votes[mode].values())
             for option in options
         }
-        selected = max(options, key=lambda option: vote_counts[option["id"]])
+        max_votes = max(vote_counts.values(), default=0)
+        winners = [
+            option for option in options if vote_counts[option["id"]] == max_votes
+        ]
+        host_vote = self.map_votes[mode].get(self.host_ids[mode])
+        selected = next(
+            (option for option in winners if option["id"] == host_vote),
+            None,
+        )
+        if selected is None:
+            selected = next(
+                (option for option in winners if option["seed"] == self.world_seeds[mode]),
+                winners[0],
+            )
         self.world_seeds[mode] = selected["seed"]
+
+    def map_dimensions(self, mode):
+        if mode == GAME_MODE_FLAGDOWN:
+            return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
+        selected = next(
+            (
+                option for option in self.map_options[mode]
+                if option["seed"] == self.world_seeds[mode]
+            ),
+            None,
+        )
+        if selected is None:
+            return MAP_WIDTH_TILES, MAP_HEIGHT_TILES
+        return selected["width"], selected["height"]
 
     def set_ready(self, player_id, ready):
         mode = self.mode_for(player_id)
-        if mode is None:
+        if mode is None or self.started[mode]:
             return False
         self._update_start_state(mode)
+        if self.started[mode]:
+            return False
+        if ready and (
+            len(self._player_ids(mode)) < get_game_mode(mode).min_players
+            or not self._teams_ready(mode)
+        ):
+            return False
         if ready:
             self.ready_players.add(player_id)
         else:
@@ -180,6 +259,7 @@ class LobbyState:
             return
         self.match_player_ids[mode].discard(player_id)
         self.map_votes[mode].pop(player_id, None)
+        self._refresh_host(mode)
         if not self.started[mode]:
             self._refresh_world_seed(mode)
         self._refresh_start_countdown(mode)
@@ -192,6 +272,7 @@ class LobbyState:
             self.world_weather[mode] = None
             self.map_options[mode] = []
             self.map_votes[mode].clear()
+            self.host_ids[mode] = None
             if mode == GAME_MODE_FLAGDOWN:
                 self.team_assignments.clear()
 
@@ -212,6 +293,7 @@ class LobbyState:
         self.world_weather[mode] = None
         self.map_options[mode] = []
         self.map_votes[mode].clear()
+        self.host_ids[mode] = None
         if mode == GAME_MODE_FLAGDOWN:
             self.team_assignments.clear()
             self.team_preferences.clear()
@@ -233,6 +315,7 @@ class LobbyState:
         self.world_weather[mode] = None
         self.map_options[mode] = []
         self.map_votes[mode].clear()
+        self.host_ids[mode] = None
         if mode == GAME_MODE_FLAGDOWN:
             self.team_assignments.clear()
             self.team_preferences.clear()
@@ -247,25 +330,7 @@ class LobbyState:
             return None
         if self.started[mode]:
             return self.team_assignments.get(player_id)
-        if player_id in self.team_preferences:
-            return self.team_preferences[player_id]
-        player_ids = sorted(self._player_ids(mode))
-        assignments = {
-            selected_id: selected_team
-            for selected_id, selected_team in self.team_preferences.items()
-            if selected_id in player_ids
-        }
-        for selected_id in player_ids:
-            if selected_id not in assignments:
-                counts = (
-                    list(assignments.values()).count(0),
-                    list(assignments.values()).count(1),
-                )
-                assignments[selected_id] = 0 if counts[0] <= counts[1] else 1
-        try:
-            return assignments[player_id]
-        except KeyError:
-            return None
+        return self.team_preferences.get(player_id)
 
     def team_spawn_index(self, player_id):
         """팀 내부의 고정 순번을 반환해 같은 팀 스폰 지점을 유지합니다."""
@@ -328,16 +393,27 @@ class LobbyState:
             for option in self.map_options[mode]
         }
         self._refresh_world_seed(mode)
-        selected_map = next(
+        selected_option = next(
             (
-                option["id"]
+                option
                 for option in self.map_options[mode]
                 if option["seed"] == self.world_seeds[mode]
             ),
             None,
         )
+        selected_map = selected_option["id"] if selected_option else None
         min_required = get_game_mode(mode).min_players
-        all_ready = bool(total_players) and ready_count == total_players and total_players >= min_required
+        can_confirm = (
+            total_players >= min_required
+            and self._teams_ready(mode)
+            and not self.started[mode]
+        )
+        all_ready = (
+            bool(total_players)
+            and ready_count == total_players
+            and total_players >= min_required
+            and self._teams_ready(mode)
+        )
         return {
             "type": "lobby_status",
             "count": total_players,
@@ -347,6 +423,8 @@ class LobbyState:
             "started": self.started[mode],
             "world_seed": self.world_seeds[mode],
             "weather": self.world_weather[mode],
+            "map_size": selected_option["size"] if selected_option else "medium",
+            "map_dimensions": self.map_dimensions(mode),
             "map_options": [
                 {
                     "id": option["id"],
@@ -357,6 +435,8 @@ class LobbyState:
             ],
             "selected_map": selected_map,
             "map_vote": self.map_votes[mode].get(player_id) if player_id is not None else None,
+            "host_id": self.host_ids[mode],
+            "is_host": player_id is not None and player_id == self.host_ids[mode],
             "players": [
                 {
                     "id": active_id,
@@ -375,6 +455,7 @@ class LobbyState:
             "elapsed_ms": elapsed_ms,
             "ready_count": ready_count,
             "all_ready": all_ready,
+            "can_confirm": can_confirm,
             "confirmed": player_id in self.ready_players if player_id is not None else False,
             "team_id": self.team_for(player_id) if player_id is not None else None,
             "team_spawn_index": (

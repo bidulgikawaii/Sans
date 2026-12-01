@@ -16,6 +16,7 @@ KEY_ACTION_LABELS = {
     "skill_inventory": "스킬 인벤토리",
     "healing_inventory": "회복 아이템 창",
     "use_healing": "회복 아이템 사용",
+    "skill_action": "스킬 사용 / 텔레포트",
     "reload": "재장전",
     "slot_q": "스킬 슬롯 1",
     "slot_e": "스킬 슬롯 2",
@@ -33,6 +34,7 @@ DEFAULT_KEY_BINDINGS = {
     "skill_inventory": pygame.K_TAB,
     "healing_inventory": pygame.K_z,
     "use_healing": pygame.K_h,
+    "skill_action": pygame.K_f,
     "toggle_minimap": pygame.K_m,
     "reload": pygame.K_r,
     "slot_q": pygame.K_q,
@@ -56,7 +58,6 @@ RESERVED_KEYS = {
     
     pygame.K_LEFT,
     pygame.K_RIGHT,
-    pygame.K_f,
     pygame.K_v,
     pygame.K_x,
     pygame.K_z,
@@ -98,6 +99,8 @@ def load_settings():
             key = saved_bindings.get(action)
             if isinstance(key, int) and key >= 0:
                 key_bindings[action] = key
+        if key_bindings["skill_inventory"] == pygame.K_b:
+            key_bindings["skill_inventory"] = pygame.K_TAB
 
 
 def save_settings():

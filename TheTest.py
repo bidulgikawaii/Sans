@@ -16,9 +16,10 @@ from Weapon import (
     MELEE_WEAPON_IDS,
     SPECIAL_CRATE_WEAPONS,
     SpecialWeaponCrate,
+    DEFAULT_PRIMARY_WEAPON_ID,
+    PRIMARY_WEAPON_IDS,
     WeaponState,
     WEAPONS,
-    WEAPON_KEYS,
     next_special_weapon_id,
 )
 from Effects import ParticleSystem
@@ -152,7 +153,7 @@ exit_confirm_return_state = "GameView"
 selected_game_mode = GAME_MODE_DEATHMATCH
 ready_on_lobby_join = False
 local_match = False
-main_weapon_id = DEFAULT_WEAPON_ID
+main_weapon_id = DEFAULT_PRIMARY_WEAPON_ID
 player_name = generate_random_player_name()
 
 
@@ -160,6 +161,18 @@ def get_map_tile_dimensions(game_mode=None):
     game_mode = game_mode or selected_game_mode
     if game_mode == GAME_MODE_FLAGDOWN:
         return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
+    lobby_status = network.lobby_status
+    dimensions = (
+        lobby_status.get("map_dimensions")
+        if isinstance(lobby_status, dict) and lobby_status.get("mode") == game_mode
+        else None
+    )
+    if (
+        isinstance(dimensions, (list, tuple))
+        and len(dimensions) == 2
+        and all(type(value) is int and value > 0 for value in dimensions)
+    ):
+        return dimensions
     return MAP_WIDTH_TILES, MAP_HEIGHT_TILES
 
 
@@ -439,7 +452,14 @@ def leave_lobby():
         response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
         if response.get("type") == "match_cancelled":
             network.lobby_status["message"] = "플레이어가 나가 매치가 취소되었습니다."
-    except (OSError, EOFError, pickle.PickleError, ValueError) as error:
+    except (
+        OSError,
+        EOFError,
+        pickle.PickleError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ) as error:
         print(f"로비 나가기 응답 오류: {error}")
         reconnect_to_server()
     if response.get("type") != "match_defeat":
@@ -484,8 +504,7 @@ set_image_loader(IML)  # SkillAndSlot에 이미지 로더 전달
 TileGene = TileGenerator()
 # [커스텀 가능] 맵 가로/세로 타일 수입니다. 타일 크기와 곱해 전체 월드 크기가 결정됩니다.
 TileGene.generate_map(
-    MAP_WIDTH_TILES,
-    MAP_HEIGHT_TILES,
+    *get_map_tile_dimensions(),
     seed_value=network.init_data["seed"],
     game_mode=selected_game_mode,
 )
@@ -495,7 +514,7 @@ register_weather(GAME_MODE_NORMAL, RainWeather)
 register_weather(GAME_MODE_DEATHMATCH, RainWeather)
 register_weather(GAME_MODE_FLAGDOWN, RainWeather)
 register_weather(GAME_MODE_DEBUG, RainWeather)
-MagneticZoneState = MagneticZone(MAP_WIDTH_TILES, MAP_HEIGHT_TILES, TileGene.tile_size)
+MagneticZoneState = MagneticZone(*get_map_tile_dimensions(), TileGene.tile_size)
 
 # [커스텀 가능] HP 프레임의 화면 표시 크기입니다. 원본 비율을 유지해 한 번만 축소합니다.
 HpBarFrame = pygame.transform.smoothscale(IML.HpBar, HP_FRAME_SIZE)
@@ -526,15 +545,18 @@ def get_fixed_spawn_tiles():
             for offset_x in range(3)
         )
 
+    map_width, map_height = get_map_tile_dimensions()
+    spawn_max_x = min(SPAWN_MAX_X, map_width - 1)
+    spawn_max_y = min(SPAWN_MAX_Y, map_height - 1)
     candidates = [
         (x, y)
-        for y in range(SPAWN_MIN_Y, SPAWN_MAX_Y - 2)
-        for x in range(SPAWN_MIN_X, SPAWN_MAX_X - 2)
+        for y in range(SPAWN_MIN_Y, spawn_max_y - 2)
+        for x in range(SPAWN_MIN_X, spawn_max_x - 2)
         if is_clear(x, y)
     ]
     selected = []
 
-    center_x, center_y = MAP_WIDTH_TILES // 2, MAP_HEIGHT_TILES // 2
+    center_x, center_y = map_width // 2, map_height // 2
     while candidates and len(selected) < MAX_PLAYERS:
         if not selected:
             choice = min(
@@ -608,9 +630,9 @@ send_data = {
     
     # 무기 정보
     "angle": 0.0,       # 무기(총) 각도
-    "weapon_id": DEFAULT_WEAPON_ID,
-    "magazine_ammo": WEAPONS[DEFAULT_WEAPON_ID].magazine_size,
-    "reserve_ammo": WEAPONS[DEFAULT_WEAPON_ID].reserve_ammo,
+    "weapon_id": main_weapon_id,
+    "magazine_ammo": WEAPONS[main_weapon_id].magazine_size,
+    "reserve_ammo": WEAPONS[main_weapon_id].reserve_ammo,
     "wards": [],
     "destroyed_furniture": [],
     "rune_ping": None,
@@ -1035,7 +1057,7 @@ def apply_supply_reward(reward_type, server_weapon_id=None):
             raise RuntimeError("특수상자 무기 목록이 비어 있습니다.")
         third_weapon_id = weapon_id
         weapon_state.reset_weapon_ammo(weapon_id)
-        message = f"특수 보급품 획득: [{WEAPONS[weapon_id].name}] 3번 슬롯에 저장"
+        message = f"특수 보급품 획득: [{WEAPONS[weapon_id].name}] 4번 슬롯에 저장"
         color = (255, 215, 35)
     else:
         message = "보급품 획득: 이미 모든 스킬을 보유하고 있습니다."
@@ -1192,7 +1214,7 @@ healing_inventory_open = False
 healing_item_count = 0
 last_healing_item_used_at = -HEAL_ITEM_COOLDOWN_MS
 minimap_visible = True
-weapon_state = WeaponState()
+weapon_state = WeaponState(main_weapon_id)
 vision_shape_override = None
 
 
@@ -1201,6 +1223,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global match_result, result_started_at, system_message, heal_token, active_rune_tile, last_effect_tick, easter_egg_found, easter_egg_flash_until
     global pending_heal_amount, vision_skill_until, shield_hp, shield_token, haste_until
     global stealth_until, stealth_token, third_weapon_id, special_weapon_crate
+    global MagneticZoneState
     global training_dummy, preserve_magazine_after_chest
     global local_stun_until, zone_elapsed_ms, next_supply_drop_at
     global CameraPosX, CameraPosY, AimCameraPosX, AimCameraPosY
@@ -1242,6 +1265,10 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
             *get_map_tile_dimensions(),
             seed_value=world_seed,
             game_mode=selected_game_mode,
+        )
+        MagneticZoneState = MagneticZone(
+            *get_map_tile_dimensions(),
+            TileGene.tile_size,
         )
         spawn_tiles = get_fixed_spawn_tiles()
     for collection in (
@@ -1416,14 +1443,8 @@ def MainView():
                 start_practice_match()
             elif event.key == pygame.K_SPACE:
                 ScreenState = "NameInputView"
-            elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5, pygame.K_6):
-                if event.key == pygame.K_6:
-                    select_weapon(random.choice(WEAPON_KEYS[:-1]))
-                    continue
-                select_weapon(dict(zip(
-                    (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5),
-                    WEAPON_KEYS[:-1],
-                ))[event.key])
+            elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                select_weapon(PRIMARY_WEAPON_IDS[event.key - pygame.K_1])
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if button_rects["name"].collidepoint(event.pos):
                 ScreenState = "NameInputView"
@@ -1635,6 +1656,7 @@ def LoadingView():
     global running, ScreenState, game_start_banner_until, debug_mode
     global local_match, selected_game_mode
     global ready_on_lobby_join, active_world_weather
+    global MagneticZoneState
     global lobby_notice, lobby_notice_until
     global next_unique_supply_drop_at, unique_supply_notice, unique_supply_notice_until
     global match_spawn_index, spawn_tiles
@@ -1684,6 +1706,10 @@ def LoadingView():
                         seed_value=match_seed,
                         game_mode=selected_game_mode,
                     )
+                    MagneticZoneState = MagneticZone(
+                        *get_map_tile_dimensions(),
+                        TileGene.tile_size,
+                    )
                     spawn_tiles = get_fixed_spawn_tiles()
                     LoadingView._loaded_world_seed = match_seed
                 if response.get("accepted"):
@@ -1714,7 +1740,15 @@ def LoadingView():
                 lobby_notice_until = pygame.time.get_ticks() + 5000
                 ScreenState = "ModeSelectView"
                 return
-        except (OSError, EOFError, pickle.PickleError, KeyError, ValueError) as error:
+        except (
+            OSError,
+            EOFError,
+            pickle.PickleError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+        ) as error:
             print(f"로비 응답 오류: {error}")
             reconnect_to_server()
             network.last_lobby_request_at = 0
@@ -1761,7 +1795,14 @@ def LoadingView():
             if request is None:
                 for team_id, rect in lobby_controls["teams"].items():
                     if rect.collidepoint(event.pos):
-                        request = {"type": "lobby_team", "team_id": team_id}
+                        request = {
+                            "type": "lobby_team",
+                            "team_id": (
+                                None
+                                if network.lobby_status.get("team_id") == team_id
+                                else team_id
+                            ),
+                        }
                         break
             if request is not None and not network.lobby_status.get("started"):
                 try:
@@ -1769,7 +1810,14 @@ def LoadingView():
                     response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
                     if response.get("type") == "lobby_status":
                         network.lobby_status = response
-                except (OSError, EOFError, pickle.PickleError, ValueError) as error:
+                except (
+                    OSError,
+                    EOFError,
+                    pickle.PickleError,
+                    TypeError,
+                    ValueError,
+                    OverflowError,
+                ) as error:
                     print(f"로비 선택 응답 오류: {error}")
                     reconnect_to_server()
                     network.last_lobby_request_at = 0
@@ -1777,10 +1825,39 @@ def LoadingView():
             if event.key == pygame.K_ESCAPE:
                 leave_lobby()
                 ScreenState = "ModeSelectView"
+            elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                map_index = event.key - pygame.K_1
+                options = network.lobby_status.get("map_options", ())
+                if (
+                    network.lobby_status.get("is_host")
+                    and not network.lobby_status.get("started")
+                    and map_index < len(options)
+                ):
+                    try:
+                        network.client.sendall(pickle.dumps({
+                            "type": "lobby_map_vote",
+                            "map_id": options[map_index]["id"],
+                        }))
+                        response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
+                        if response.get("type") == "lobby_status":
+                            network.lobby_status = response
+                    except (
+                        OSError,
+                        EOFError,
+                        pickle.PickleError,
+                        ValueError,
+                        KeyError,
+                        TypeError,
+                        OverflowError,
+                    ) as error:
+                        print(f"방장 맵 선택 응답 오류: {error}")
+                        reconnect_to_server()
+                        network.last_lobby_request_at = 0
             elif (
                 event.key == pygame.K_SPACE
                 and not (event.mod & pygame.KMOD_ALT)
                 and not network.lobby_status.get("started")
+                and network.lobby_status.get("can_confirm", False)
             ):
                 try:
                     network.client.sendall(pickle.dumps({
@@ -1790,7 +1867,14 @@ def LoadingView():
                     response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
                     if response.get("type") == "lobby_status":
                         network.lobby_status = response
-                except (OSError, EOFError, pickle.PickleError, ValueError) as error:
+                except (
+                    OSError,
+                    EOFError,
+                    pickle.PickleError,
+                    TypeError,
+                    ValueError,
+                    OverflowError,
+                ) as error:
                     print(f"준비 상태 응답 오류: {error}")
                     reconnect_to_server()
                     network.last_lobby_request_at = 0
@@ -2574,9 +2658,15 @@ def select_weapon(weapon_id):
         system_message = "재장전 중에는 무기를 변경할 수 없습니다."
         return
     if ScreenState not in ("GameView", "PracticeView"):
-        main_weapon_id = weapon_id
-    elif not debug_mode and weapon_id not in (main_weapon_id, "knife", third_weapon_id):
-        system_message = "게임 중에는 선택한 총과 3번 슬롯 무기만 사용할 수 있습니다."
+        if weapon_id in PRIMARY_WEAPON_IDS:
+            main_weapon_id = weapon_id
+    elif not debug_mode and weapon_id not in (
+        main_weapon_id,
+        "pistol",
+        "knife",
+        third_weapon_id,
+    ):
+        system_message = "게임 중에는 선택한 주무기, 권총, 칼, 4번 유니크 무기만 사용할 수 있습니다."
         return
     if weapon_state.select(weapon_id):
         vision_shape_override = None
@@ -2616,7 +2706,7 @@ def activate_skill_or_reload(key):
     slot = next((slot for slot in quick_slots if slot.key_name == slot_name), None)
     if slot and slot.assigned_skill:
         activate_quick_slot(key)
-    elif key == pygame.K_f:
+    elif key == get_key("skill_action"):
         teleport_slot = next(
             (slot for slot in quick_slots if slot.assigned_skill == "텔포"),
             None,
@@ -2696,12 +2786,14 @@ def handle_key_event(event, _mouse_pos):
     ):
         return
     weapon_id = None
-    if event.key == pygame.K_1:
-        weapon_id = main_weapon_id
-    elif event.key == pygame.K_2:
-        weapon_id = "knife"
-    elif event.key == pygame.K_3 and ScreenState in ("GameView", "PracticeView"):
-        if ScreenState == "PracticeView":
+    if ScreenState in ("GameView", "PracticeView"):
+        if event.key == pygame.K_1:
+            weapon_id = main_weapon_id
+        elif event.key == pygame.K_2:
+            weapon_id = "pistol"
+        elif event.key == pygame.K_3:
+            weapon_id = "knife"
+        elif event.key == pygame.K_4 and ScreenState == "PracticeView":
             practice_weapon_selection = next_special_weapon_id(
                 practice_weapon_selection
             )
@@ -2712,17 +2804,15 @@ def handle_key_event(event, _mouse_pos):
             weapon_state.reset_weapon_ammo(third_weapon_id)
             select_weapon(third_weapon_id)
             return
-        if third_weapon_id:
-            select_weapon(third_weapon_id)
-        else:
-            system_message = "노란 특수상자를 열어 3번 무기를 획득하세요."
-        return
-    elif ScreenState not in ("GameView", "PracticeView"):
-        weapon_id = dict(zip(
-            (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5),
-            WEAPON_KEYS[:-1],
-        )).get(event.key)
-    if weapon_id:
+        elif event.key == pygame.K_4:
+            if third_weapon_id:
+                weapon_id = third_weapon_id
+            else:
+                system_message = "유니크 보급품을 획득하면 4번 키로 사용할 수 있습니다."
+                return
+    elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+        weapon_id = PRIMARY_WEAPON_IDS[event.key - pygame.K_1]
+    if weapon_id is not None:
         select_weapon(weapon_id)
         return
 
@@ -2781,7 +2871,7 @@ def handle_key_event(event, _mouse_pos):
             _key, reinstall=bool(event.mod & pygame.KMOD_SHIFT)
         ),
         get_key("reload"): lambda _key: reload_weapon(),
-        pygame.K_f: lambda _key: activate_skill_or_reload(_key),
+        get_key("skill_action"): lambda _key: activate_skill_or_reload(_key),
         pygame.K_x: lambda _key: remove_mine_or_ward_at_cursor(),
     }
     key_actions.get(event.key, activate_quick_slot)(event.key)
@@ -3119,22 +3209,56 @@ def _plasma_beam_render_width(beam, zoom):
 
 
 def _prepare_plasma_beam_frames(beam):
-    """Scale and rotate the full loaded animation once when a beam is created."""
+    """Keep source frames; render only the frame currently shown."""
     source_frames = IML.GetIonCannonFrames()
+    beam["source_frames"] = tuple(source_frames)
+    beam["rendered_frame_index"] = None
+    beam["rendered_frame"] = None
+
+
+def _plasma_beam_frame(beam, frame_index):
+    if beam.get("rendered_frame_index") == frame_index:
+        return beam["rendered_frame"]
+    source_frames = beam.get("source_frames", ())
     if not source_frames:
-        beam["rendered_frames"] = ()
-        return
+        return None
+    source_frame = source_frames[frame_index]
     width = beam["rendered_width"] * 2
-    angle = -math.degrees(beam["angle"])
-    transformed_frames = []
-    for source_frame in source_frames:
-        height = max(
-            1,
-            round(width * source_frame.get_height() / source_frame.get_width()),
-        ) * 2
-        scaled = pygame.transform.scale(source_frame, (width, height))
-        transformed_frames.append(pygame.transform.rotate(scaled, angle))
-    beam["rendered_frames"] = tuple(transformed_frames)
+    height = max(
+        1,
+        round(width * source_frame.get_height() / source_frame.get_width()),
+    ) * 2
+    source_bounds = source_frame.get_bounding_rect(min_alpha=1)
+    if not source_bounds.width or not source_bounds.height:
+        beam["rendered_frame_index"] = frame_index
+        beam["rendered_frame"] = None
+        beam["rendered_frame_offset"] = (0, 0)
+        return None
+    scaled_width = max(
+        1,
+        round(width * source_bounds.width / source_frame.get_width()),
+    )
+    scaled_height = max(
+        1,
+        round(height * source_bounds.height / source_frame.get_height()),
+    )
+    scaled = pygame.transform.scale(
+        source_frame.subsurface(source_bounds),
+        (scaled_width, scaled_height),
+    )
+    beam["rendered_frame"] = pygame.transform.rotate(
+        scaled,
+        -math.degrees(beam["angle"]),
+    )
+    source_center_offset = pygame.Vector2(
+        source_bounds.centerx * width / source_frame.get_width() - width / 2,
+        source_bounds.centery * height / source_frame.get_height() - height / 2,
+    )
+    beam["rendered_frame_offset"] = tuple(
+        source_center_offset.rotate(math.degrees(beam["angle"]))
+    )
+    beam["rendered_frame_index"] = frame_index
+    return beam["rendered_frame"]
 
 
 def _golden_revolver_impact(x, y, remaining_ms):
@@ -3921,9 +4045,12 @@ def handle_game_events():
         if settings_overlay_open:
             handle_settings_overlay_event(event)
             continue
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_TAB:
-            if spectator_mode.active:
-                spectator_mode.handle_key(event.key, server_players, match_result)
+        if (
+            event.type == pygame.KEYDOWN
+            and event.key == pygame.K_TAB
+            and spectator_mode.active
+        ):
+            spectator_mode.handle_key(event.key, server_players, match_result)
             continue
         if spectator_mode.active:
             if event.type == pygame.QUIT:
@@ -4012,8 +4139,16 @@ def spectator_frame():
             else:
                 show_defeat()
             return
-    except (OSError, EOFError, pickle.PickleError, KeyError, ValueError) as error:
-        print(f"관전 네트워크 통신 오류: {error}")
+    except (
+        OSError,
+        EOFError,
+        pickle.PickleError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ) as error:
+        print(f"관전 네트워크 데이터/통신 오류: {error}")
         if reconnect_to_server():
             reset_match_state()
             local_match = False
@@ -5005,6 +5140,7 @@ def GameFrame(practice_mode: bool = False):
                     my_player._update_hitboxes()
                     for respawn_weapon_id in (
                         main_weapon_id,
+                        "pistol",
                         "knife",
                         third_weapon_id,
                     ):
@@ -5045,8 +5181,16 @@ def GameFrame(practice_mode: bool = False):
             #     "hp": hp,           # 상대 플레이어 체력
             #     "bullets": [...]    # 상대가 발사한 총알들
             # }
-    except (OSError, EOFError, pickle.PickleError, KeyError, ValueError) as e:
-        print(f"네트워크 통신 오류: {e}")
+    except (
+        OSError,
+        EOFError,
+        pickle.PickleError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ) as e:
+        print(f"네트워크 데이터/통신 오류: {e}")
         if reconnect_to_server():
             reset_match_state()
             local_match = False
@@ -5231,7 +5375,7 @@ def GameFrame(practice_mode: bool = False):
         end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
         screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + 3)
         charging = now < beam["fires_at"]
-        ion_frames = beam.get("rendered_frames", ())
+        ion_frames = beam.get("source_frames", ())
         if ion_frames:
             charge_frame_count = min(len(ion_frames), max(1, PLASMA_CHARGE_FRAMES - 1))
             if charging:
@@ -5253,7 +5397,9 @@ def GameFrame(practice_mode: bool = False):
                     frame_index = charge_frame_count + effect_frame_index
                 else:
                     frame_index = len(ion_frames) - 1
-            frame = ion_frames[frame_index]
+            frame = _plasma_beam_frame(beam, frame_index)
+            if frame is None:
+                continue
             source_offset = beam["rendered_width"] * 2 * (
                 0.5 - min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
             )
@@ -5261,9 +5407,13 @@ def GameFrame(practice_mode: bool = False):
                 start[0] + math.cos(beam["angle"]) * source_offset,
                 start[1] + math.sin(beam["angle"]) * source_offset,
             )
+            frame_offset = beam.get("rendered_frame_offset", (0, 0))
             display.blit(
                 frame,
-                frame.get_rect(center=tuple(map(round, cannon_center))),
+                frame.get_rect(center=(
+                    round(cannon_center[0] + frame_offset[0]),
+                    round(cannon_center[1] + frame_offset[1]),
+                )),
             )
     player_world_x, player_world_y = get_player_world_center(my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height())
     if vision_skill_until > now:
@@ -6739,7 +6889,7 @@ def GameFrame(practice_mode: bool = False):
         CameraPosY,
         camera_zoom,
         TileGene,
-        BULLET_TARGET_DISTANCE,
+        AIM_RAY_DISTANCE,
     )
 
     for aim_lock in active_aim_locks:

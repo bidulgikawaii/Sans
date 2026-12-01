@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from Config import GAME_MODE_FLAGDOWN
+from Config import GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN
 from Lobby import LobbyState
 
 
@@ -27,6 +27,7 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(len(options), 3)
         self.assertEqual(len({option["id"] for option in options}), 3)
         self.assertEqual(len({self.lobby.map_options[GAME_MODE_FLAGDOWN][index]["seed"] for index in range(3)}), 3)
+        self.assertIn(initial_status["host_id"], {"alpha", "bravo"})
         self.assertFalse(self.lobby.vote_map("alpha", []))
         self.assertTrue(self.lobby.vote_map("alpha", "map_3"))
 
@@ -36,12 +37,48 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(status["map_options"][2]["votes"], 1)
         self.assertEqual(status["map_vote"], None)
 
-    def test_team_choices_are_kept_and_unassigned_players_balance(self):
+    def test_deathmatch_map_votes_select_map_size(self):
+        self.assertTrue(
+            self.lobby.join(
+                "alpha",
+                GAME_MODE_DEATHMATCH,
+                player_name="이름_alpha",
+            )
+        )
+        self.assertTrue(
+            self.lobby.join(
+                "bravo",
+                GAME_MODE_DEATHMATCH,
+                player_name="이름_bravo",
+            )
+        )
+
+        status = self.lobby.status("alpha")
+        self.assertEqual(
+            [option["label"] for option in status["map_options"]],
+            ["대형 맵", "중형 맵", "소형 맵"],
+        )
+        self.assertEqual(status["map_size"], "medium")
+        self.assertEqual(status["map_dimensions"], (160, 160))
+
+        self.assertTrue(self.lobby.vote_map("alpha", "map_1"))
+        status = self.lobby.status("bravo")
+        self.assertEqual(status["map_size"], "large")
+        self.assertEqual(status["map_dimensions"], (192, 192))
+
+        self.assertTrue(self.lobby.vote_map("alpha", "map_3"))
+        self.assertTrue(self.lobby.vote_map("bravo", "map_3"))
+        status = self.lobby.status("alpha")
+        self.assertEqual(status["map_size"], "small")
+        self.assertEqual(status["map_dimensions"], (128, 128))
+
+    def test_team_choices_are_kept_and_unassigned_players_wait(self):
         self.join_players(("alpha", "bravo", "charlie"))
         self.assertTrue(self.lobby.set_team("alpha", 0))
         self.assertTrue(self.lobby.set_team("bravo", 0))
-        self.assertEqual(self.lobby.team_for("charlie"), 1)
-        self.assertEqual(self.lobby.status("alpha")["team_counts"], {0: 2, 1: 1})
+        self.assertIsNone(self.lobby.team_for("charlie"))
+        self.assertEqual(self.lobby.status("alpha")["team_counts"], {0: 2, 1: 0})
+        self.assertTrue(self.lobby.set_team("charlie", 1))
 
         for player_id in ("alpha", "bravo", "charlie"):
             self.assertTrue(self.lobby.set_ready(player_id, True))
@@ -52,9 +89,31 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(self.lobby.team_assignments, {"alpha": 0, "bravo": 0, "charlie": 1})
         self.assertFalse(self.lobby.set_team("alpha", 1))
 
+    def test_flagdown_ready_requires_both_teams_and_all_players_assigned(self):
+        self.join_players(("alpha", "bravo"))
+        self.assertFalse(self.lobby.set_ready("alpha", True))
+        self.assertTrue(self.lobby.set_team("alpha", 0))
+        self.assertTrue(self.lobby.set_team("bravo", 0))
+        self.assertFalse(self.lobby.set_ready("alpha", True))
+        self.assertTrue(self.lobby.set_team("bravo", 1))
+        self.assertTrue(self.lobby.set_ready("alpha", True))
+        self.assertTrue(self.lobby.set_ready("bravo", True))
+        self.assertTrue(self.lobby.status("alpha")["all_ready"])
+
+    def test_player_can_return_to_waiting_and_choose_an_uneven_team(self):
+        self.join_players(("alpha", "bravo", "charlie"))
+        self.assertIsNone(self.lobby.status("alpha")["spawn_tile"])
+        self.assertTrue(self.lobby.set_team("alpha", 0))
+        self.assertTrue(self.lobby.set_team("bravo", 0))
+        self.assertTrue(self.lobby.set_team("charlie", 1))
+        self.assertTrue(self.lobby.set_team("bravo", None))
+        self.assertIsNone(self.lobby.team_for("bravo"))
+        self.assertFalse(self.lobby.status("alpha")["can_confirm"])
+
     def test_roster_contains_names_team_and_ready_state(self):
         self.join_players(("alpha", "bravo"))
         self.lobby.set_team("alpha", 1)
+        self.lobby.set_team("bravo", 0)
         self.lobby.set_ready("alpha", True)
 
         roster = self.lobby.status("bravo")["players"]

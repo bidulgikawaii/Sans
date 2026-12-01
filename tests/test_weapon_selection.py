@@ -1,9 +1,18 @@
 import unittest
 
-from Weapon import SPECIAL_CRATE_WEAPONS, next_special_weapon_id
+from Weapon import (
+    DEFAULT_PRIMARY_WEAPON_ID,
+    PRIMARY_WEAPON_IDS,
+    SPECIAL_CRATE_WEAPONS,
+    next_special_weapon_id,
+)
 
 
 class SpecialWeaponSelectionTests(unittest.TestCase):
+    def test_primary_weapon_choices_exclude_pistol_and_knife(self):
+        self.assertEqual(DEFAULT_PRIMARY_WEAPON_ID, "rifle")
+        self.assertEqual(PRIMARY_WEAPON_IDS, ("rifle", "shotgun", "sniper", "smg"))
+
     def test_practice_selection_cycles_in_crate_order(self):
         weapon_ids = tuple(SPECIAL_CRATE_WEAPONS)
         self.assertGreater(len(weapon_ids), 1)

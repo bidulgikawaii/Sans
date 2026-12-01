@@ -118,6 +118,8 @@ WEAPONS["spirit_trial"] = WeaponConfig(
 )
 
 WEAPON_KEYS = ("pistol", "rifle", "shotgun", "sniper", "smg", "knife")
+PRIMARY_WEAPON_IDS = ("rifle", "shotgun", "sniper", "smg")
+DEFAULT_PRIMARY_WEAPON_ID = PRIMARY_WEAPON_IDS[0]
 MELEE_WEAPON_IDS = frozenset(("knife", "bat", "scythe"))
 
 

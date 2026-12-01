@@ -6,6 +6,8 @@ from Config import (
     MAP_HOUSE_PADDING,
     MAP_HOUSE_MAX_SIZE,
     MAP_HOUSE_MIN_SIZE,
+    MAP_HEIGHT_TILES,
+    MAP_WIDTH_TILES,
     MAP_SAFE_ZONE_MAX,
     MAP_SAFE_ZONE_MIN,
     MAP_BUSH_COUNT,
@@ -103,7 +105,8 @@ class TileGenerator(TileRenderingMixin):
         # 3. 맵 중간중간 무작위 위치에 '집' 형태 구조물 빌드
         # ★ [개선] 집의 윤곽선만 벽으로 생성 (내부는 비워 플레이어가 드나들 수 있음)
         # ★ [추가] 문과 보물상자 추가
-        num_houses = MAP_HOUSE_COUNT
+        map_area_ratio = width_tiles * height_tiles / (MAP_WIDTH_TILES * MAP_HEIGHT_TILES)
+        num_houses = max(1, round(MAP_HOUSE_COUNT * map_area_ratio))
         self.house_rects = []
         safe_zone = pygame.Rect(
             MAP_SAFE_ZONE_MIN,

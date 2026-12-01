@@ -75,6 +75,7 @@ from FlagdownBases import (
     intersects_flagdown_base,
 )
 from NetworkProtocol import FramedSocket
+from NetworkValues import parse_network_float, parse_network_int
 from FlagdownRewards import (
     acknowledge_flagdown_skill_rewards,
     update_flagdown_skill_rewards,
@@ -89,6 +90,7 @@ from LeaderboardAPI import (
     LeaderboardHTTPServer,
     build_leaderboard_snapshot,
 )
+
 
 server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 bind_ip = "0.0.0.0"
@@ -196,9 +198,7 @@ def generate_player_id():
 
 
 def mode_map_dimensions(mode):
-    if mode == GAME_MODE_FLAGDOWN:
-        return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
-    return MAP_WIDTH_TILES, MAP_HEIGHT_TILES
+    return lobby.map_dimensions(mode)
 
 
 def validated_spawn_tiles(raw_tiles, mode=GAME_MODE_NORMAL):
@@ -619,9 +619,12 @@ def handle_client(conn, player_id):
                         elif requested_mode == GAME_MODE_FLAGDOWN:
                             lobby_status["team_id"] = lobby.team_for(player_id)
                             lobby_status["team_spawn_index"] = lobby.team_spawn_index(player_id)
-                            lobby_status["spawn_tile"] = lobby.team_spawn_tile(player_id)
-                            lobby_status["spawn_index"] = spawn_candidates.index(
-                                lobby_status["spawn_tile"]
+                            spawn_tile = lobby.team_spawn_tile(player_id)
+                            lobby_status["spawn_tile"] = spawn_tile
+                            lobby_status["spawn_index"] = (
+                                spawn_candidates.index(spawn_tile)
+                                if spawn_tile in spawn_candidates
+                                else None
                             )
                         else:
                             lobby_status["spawn_index"] = sorted(
@@ -746,7 +749,7 @@ def handle_client(conn, player_id):
                             drop_y = float(request["y"])
                             warning_ms = int(request.get("warning_ms", 2200))
                             lifetime_ms = int(request.get("lifetime_ms", 30_000))
-                        except (KeyError, TypeError, ValueError):
+                        except (KeyError, TypeError, ValueError, OverflowError):
                             continue
                         map_width, map_height = mode_map_dimensions(mode)
                         if not (0 <= drop_x < map_width * 32 and 0 <= drop_y < map_height * 32):
@@ -789,12 +792,19 @@ def handle_client(conn, player_id):
                 collect_ids = client_data.get("supply_collect_ids", [])
                 if isinstance(collect_ids, list):
                     for requested_drop_id in collect_ids:
-                        try:
-                            drop_id = int(requested_drop_id)
-                            player_center_x = float(client_data["posX"]) + 36
-                            player_center_y = float(client_data["posY"]) + 36
-                        except (KeyError, TypeError, ValueError):
+                        drop_id = parse_network_int(
+                            requested_drop_id, None, "supply_collect_ids"
+                        )
+                        player_x = parse_network_float(
+                            client_data.get("posX"), None, "posX"
+                        )
+                        player_y = parse_network_float(
+                            client_data.get("posY"), None, "posY"
+                        )
+                        if drop_id is None or player_x is None or player_y is None:
                             continue
+                        player_center_x = player_x + 36
+                        player_center_y = player_y + 36
                         drop = events["supply_drops"].get(drop_id)
                         if drop is None or drop["warning_until"] > now_monotonic:
                             continue
@@ -823,19 +833,55 @@ def handle_client(conn, player_id):
                         events["supply_drops"].pop(drop_id, None)
                 events["supply_collection_events"][:] = events["supply_collection_events"][-64:]
 
-            for treasure in client_data.get("destroyed_treasures", []):
-                if len(treasure) == 2:
-                    events["destroyed_treasures"].add((int(treasure[0]), int(treasure[1])))
-            for furniture in client_data.get("destroyed_furniture", []):
-                if len(furniture) == 2:
-                    events["destroyed_furniture"].add((int(furniture[0]), int(furniture[1])))
+            map_width, map_height = mode_map_dimensions(mode)
+            for field, event_name in (
+                ("destroyed_treasures", "destroyed_treasures"),
+                ("destroyed_furniture", "destroyed_furniture"),
+            ):
+                entries = client_data.get(field, [])
+                if not isinstance(entries, list):
+                    print(f"[네트워크 형식 오류] {field}: 목록이 아닙니다.")
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                        print(f"[네트워크 형식 오류] {field}: 좌표 형식이 올바르지 않습니다.")
+                        continue
+                    tile_x = parse_network_int(entry[0], None, f"{field}.x")
+                    tile_y = parse_network_int(entry[1], None, f"{field}.y")
+                    if (
+                        tile_x is not None
+                        and tile_y is not None
+                        and 0 <= tile_x < map_width
+                        and 0 <= tile_y < map_height
+                    ):
+                        events[event_name].add((tile_x, tile_y))
 
             # Update player state stored on the server.
             # Respawn modes keep position server-authoritative while the client is dead.
             # If another handler has already respawned this player, that player's next
             # packet can still contain hp=0 and the old death position. Do not let that
             # stale packet overwrite the fixed team/deathmatch respawn location.
-            client_reports_alive = client_data.get("hp", PLAYER_MAX_HP) > 0
+            client_x = parse_network_float(
+                client_data.get("posX"),
+                players[player_id]["posX"],
+                "posX",
+            )
+            client_y = parse_network_float(
+                client_data.get("posY"),
+                players[player_id]["posY"],
+                "posY",
+            )
+            client_angle = parse_network_float(
+                client_data.get("angle"),
+                players[player_id]["angle"],
+                "angle",
+            )
+            client_hp = parse_network_int(
+                client_data.get("hp", players[player_id]["hp"]),
+                players[player_id]["hp"],
+                "hp",
+            )
+            client_reports_alive = client_hp > 0
             can_accept_client_position = (
                 mode not in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN)
                 or (players[player_id]["hp"] > 0 and client_reports_alive)
@@ -846,15 +892,15 @@ def handle_client(conn, player_id):
                     mode == GAME_MODE_FLAGDOWN
                     and intersects_enemy_flagdown_base(
                         lobby.team_for(player_id),
-                        client_data.get("posX"),
-                        client_data.get("posY"),
+                        client_x,
+                        client_y,
                         72,
                         72,
                     )
                 )
                 if not position_rejected:
-                    players[player_id]["posX"] = client_data["posX"]
-                    players[player_id]["posY"] = client_data["posY"]
+                    players[player_id]["posX"] = client_x
+                    players[player_id]["posY"] = client_y
                     if (
                         mode == GAME_MODE_DEATHMATCH
                         and not players[player_id]["spawn_history_initialized"]
@@ -865,7 +911,7 @@ def handle_client(conn, player_id):
                         ))
                         players[player_id]["spawn_history_initialized"] = True
             players[player_id]["position_rejected"] = position_rejected
-            players[player_id]["angle"] = client_data["angle"]
+            players[player_id]["angle"] = client_angle
             weapon_id = client_data.get("weapon_id", DEFAULT_WEAPON_ID)
             if weapon_id not in WEAPONS:
                 weapon_id = DEFAULT_WEAPON_ID
@@ -904,14 +950,24 @@ def handle_client(conn, player_id):
             players[player_id]["is_moving"] = moving
             players[player_id]["facing_left"] = bool(client_data.get("facing_left", False))
             players[player_id]["magazine_ammo"] = max(
-                0, client_data.get("magazine_ammo", players[player_id]["magazine_ammo"])
+                0,
+                parse_network_int(
+                    client_data.get("magazine_ammo", players[player_id]["magazine_ammo"]),
+                    players[player_id]["magazine_ammo"],
+                    "magazine_ammo",
+                ),
             )
             players[player_id]["reserve_ammo"] = max(
-                0, client_data.get("reserve_ammo", players[player_id]["reserve_ammo"])
+                0,
+                parse_network_int(
+                    client_data.get("reserve_ammo", players[player_id]["reserve_ammo"]),
+                    players[player_id]["reserve_ammo"],
+                    "reserve_ammo",
+                ),
             )
             try:
                 reported_kill_count = max(0, int(client_data.get("kill_count", 0)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 reported_kill_count = 0
             verified_kill_count = events["kill_scores"].get(player_id, 0)
             players[player_id]["kill_count"] = min(reported_kill_count, verified_kill_count)
@@ -924,7 +980,7 @@ def handle_client(conn, player_id):
                             continue
                         try:
                             leaf_token = int(request.get("token", 0))
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError, OverflowError):
                             continue
                         if (
                             leaf_token <= players[player_id]["last_bush_leaf_token"]
@@ -933,9 +989,9 @@ def handle_client(conn, player_id):
                         ):
                             continue
                         try:
-                            player_x = float(client_data["posX"]) + 36
-                            player_y = float(client_data["posY"]) + 60
-                        except (KeyError, TypeError, ValueError):
+                            player_x = client_x + 36
+                            player_y = client_y + 60
+                        except (KeyError, TypeError, ValueError, OverflowError):
                             continue
                         map_width, map_height = mode_map_dimensions(mode)
                         if not (
@@ -954,15 +1010,33 @@ def handle_client(conn, player_id):
                         players[player_id]["last_bush_leaf_token"] = leaf_token
                         players[player_id]["last_bush_leaf_at"] = now_monotonic
                 events["bush_leaf_events"][:] = events["bush_leaf_events"][-64:]
-            players[player_id]["wards"] = [
-                (float(ward[0]), float(ward[1]))
-                for ward in client_data.get("wards", [])
-                if isinstance(ward, (list, tuple)) and len(ward) == 2
-            ]
-            try:
-                reported_shield_token = max(0, int(client_data.get("shield_token", 0)))
-            except (TypeError, ValueError):
-                reported_shield_token = players[player_id]["shield_token"]
+            normalized_wards = []
+            raw_wards = client_data.get("wards", [])
+            if isinstance(raw_wards, list):
+                for ward in raw_wards:
+                    if not isinstance(ward, (list, tuple)) or len(ward) != 2:
+                        print("[네트워크 형식 오류] wards: 좌표 형식이 올바르지 않습니다.")
+                        continue
+                    ward_x = parse_network_float(ward[0], None, "wards.x")
+                    ward_y = parse_network_float(ward[1], None, "wards.y")
+                    if (
+                        ward_x is not None
+                        and ward_y is not None
+                        and 0 <= ward_x < map_width * 32
+                        and 0 <= ward_y < map_height * 32
+                    ):
+                        normalized_wards.append((ward_x, ward_y))
+            else:
+                print("[네트워크 형식 오류] wards: 목록이 아닙니다.")
+            players[player_id]["wards"] = normalized_wards
+            reported_shield_token = max(
+                0,
+                parse_network_int(
+                    client_data.get("shield_token", 0),
+                    players[player_id]["shield_token"],
+                    "shield_token",
+                ),
+            )
             (
                 players[player_id]["shield_token"],
                 players[player_id]["shield_hp"],
@@ -978,7 +1052,14 @@ def handle_client(conn, player_id):
                 reported_shield_token,
             )
             players[player_id]["shield_active"] = players[player_id]["shield_hp"] > 0
-            heal_token = int(client_data.get("heal_token", 0))
+            heal_token = max(
+                0,
+                parse_network_int(
+                    client_data.get("heal_token", 0),
+                    players[player_id]["heal_token"],
+                    "heal_token",
+                ),
+            )
             if (
                 heal_token > players[player_id]["heal_token"]
                 and players[player_id]["hp"] > 0
@@ -988,14 +1069,33 @@ def handle_client(conn, player_id):
                 players[player_id]["heal_token"] = heal_token
                 players[player_id]["last_heal_at"] = time.monotonic()
                 if players[player_id]["hp"] > 0:
-                    heal_amount = max(0, int(client_data.get("heal_amount", 0)))
+                    heal_amount = max(
+                        0,
+                        parse_network_int(
+                            client_data.get("heal_amount", 0),
+                            0,
+                            "heal_amount",
+                        ),
+                    )
                     players[player_id]["hp"] = min(
                         PLAYER_MAX_HP,
                         players[player_id]["hp"] + heal_amount,
                     )
             rune_ping = client_data.get("rune_ping")
             if isinstance(rune_ping, (list, tuple)) and len(rune_ping) == 2:
-                events["rune_alerts"].append((float(rune_ping[0]), float(rune_ping[1]), time.monotonic() + RUNE_ALERT_DURATION_MS / 1000))
+                rune_x = parse_network_float(rune_ping[0], None, "rune_ping.x")
+                rune_y = parse_network_float(rune_ping[1], None, "rune_ping.y")
+                if (
+                    rune_x is not None
+                    and rune_y is not None
+                    and 0 <= rune_x < map_width * 32
+                    and 0 <= rune_y < map_height * 32
+                ):
+                    events["rune_alerts"].append((
+                        rune_x,
+                        rune_y,
+                        time.monotonic() + RUNE_ALERT_DURATION_MS / 1000,
+                    ))
             now_monotonic = time.monotonic()
             effect_requests = client_data.get("weapon_effect_requests", [])
             if (
@@ -1014,7 +1114,14 @@ def handle_client(conn, player_id):
             events["rune_alerts"][:] = [
                 alert for alert in events["rune_alerts"] if alert[2] > now_monotonic
             ]
-            stealth_token = int(client_data.get("stealth_token", 0))
+            stealth_token = max(
+                0,
+                parse_network_int(
+                    client_data.get("stealth_token", 0),
+                    players[player_id]["stealth_token"],
+                    "stealth_token",
+                ),
+            )
             if stealth_token != players[player_id]["stealth_token"]:
                 players[player_id]["stealth_token"] = stealth_token
                 players[player_id]["stealth_until"] = (

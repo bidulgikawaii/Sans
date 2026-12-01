@@ -86,6 +86,11 @@ PISTOL_IMAGE_SIZE = (96, 48)
 # 맵과 스폰
 MAP_WIDTH_TILES = 160
 MAP_HEIGHT_TILES = 160
+MAP_SIZE_OPTIONS = (
+    {"size": "large", "label": "대형 맵", "width": 192, "height": 192},
+    {"size": "medium", "label": "중형 맵", "width": MAP_WIDTH_TILES, "height": MAP_HEIGHT_TILES},
+    {"size": "small", "label": "소형 맵", "width": 128, "height": 128},
+)
 SPAWN_MIN_X = 24
 SPAWN_MAX_X = 136
 SPAWN_MIN_Y = 24
@@ -127,6 +132,7 @@ SCYTHE_RANGE = 190
 SCYTHE_SWEEP_DEGREES = 180
 SCYTHE_MARK_DURATION_MS = 6000
 BULLET_TARGET_DISTANCE = 1000
+AIM_RAY_DISTANCE = 1500
 # Keep a projectile's travel below 80% of the shortest Flagdown map edge.
 BULLET_MAX_TRAVEL_DISTANCE = min(
     FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES

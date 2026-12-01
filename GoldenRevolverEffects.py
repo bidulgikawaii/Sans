@@ -96,6 +96,10 @@ def golden_revolver_sunset_alpha(started_at, now_ms):
     return round(GOLDEN_SUNSET_MAX_ALPHA * min(fade_in, fade_out))
 
 
+def golden_revolver_sunset_start_for_event(now_ms, event_age_ms):
+    return max(0, now_ms - max(0, event_age_ms))
+
+
 def draw_golden_revolver_sunset(surface, overlay, started_at, now_ms):
     alpha = golden_revolver_sunset_alpha(started_at, now_ms)
     if not alpha:

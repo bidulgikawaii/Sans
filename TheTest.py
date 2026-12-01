@@ -98,6 +98,7 @@ from GoldenRevolverEffects import (
     GOLDEN_SUNSET_DURATION_MS,
     golden_camera_focus,
     golden_bullet_path_intersects_rect,
+    golden_revolver_sunset_start_for_event,
     golden_target_timing,
 )
 from WorldEffects import RainWeather, register_weather, world_effects
@@ -4214,6 +4215,7 @@ def spectator_frame():
 
 def GameFrame(practice_mode: bool = False):
     global _mine_render_surface
+    global golden_sunset_started_at
     global ScreenState, CameraPosX, CameraPosY, AimCameraPosX, AimCameraPosY, Weapon_Angle, vision_angle, Weapon_Pos, match_result, local_stun_until, zone_elapsed_ms
     global screen_shake, server_players, bullets, remote_bullets, MousePos, system_message, kill_feed
     global vision_shape_override, vision_skill_until, local_match
@@ -5961,6 +5963,9 @@ def GameFrame(practice_mode: bool = False):
             enemy_bullet.source_bullet_event_id = event_id
             golden_aim = bullet_info.get("golden_aim")
             if weapon_id == "Revolver_golden" and isinstance(golden_aim, dict):
+                golden_sunset_started_at = golden_revolver_sunset_start_for_event(
+                    now, bullet_age_ms
+                )
                 try:
                     aim_target_x = float(golden_aim["target_x"])
                     aim_target_y = float(golden_aim["target_y"])

@@ -18,6 +18,7 @@ from GoldenRevolverEffects import (
     golden_bullet_speed,
     golden_camera_focus,
     golden_revolver_sunset_alpha,
+    golden_revolver_sunset_start_for_event,
     golden_revolver_tint_alpha,
     golden_target_timing,
     draw_golden_revolver_sunset,
@@ -150,6 +151,10 @@ class GoldenRevolverEffectTests(unittest.TestCase):
             ),
             0,
         )
+
+    def test_remote_sunset_effect_uses_the_event_age(self):
+        self.assertEqual(golden_revolver_sunset_start_for_event(1500, 125), 1375)
+        self.assertEqual(golden_revolver_sunset_start_for_event(100, 150), 0)
 
     def test_sunset_renderer_draws_a_sun_on_the_local_surface(self):
         surface = pygame.Surface((320, 240))

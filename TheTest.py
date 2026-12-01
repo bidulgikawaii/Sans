@@ -1720,7 +1720,7 @@ def LoadingView():
             network.last_lobby_request_at = 0
         network.last_lobby_request_at = now
 
-    main_screen.draw_loading(
+    lobby_controls = main_screen.draw_loading(
         network.lobby_status,
         selected_game_mode,
         MAX_PLAYERS,
@@ -1752,6 +1752,27 @@ def LoadingView():
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            request = None
+            for map_id, rect in lobby_controls["maps"].items():
+                if rect.collidepoint(event.pos):
+                    request = {"type": "lobby_map_vote", "map_id": map_id}
+                    break
+            if request is None:
+                for team_id, rect in lobby_controls["teams"].items():
+                    if rect.collidepoint(event.pos):
+                        request = {"type": "lobby_team", "team_id": team_id}
+                        break
+            if request is not None and not network.lobby_status.get("started"):
+                try:
+                    network.client.sendall(pickle.dumps(request))
+                    response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
+                    if response.get("type") == "lobby_status":
+                        network.lobby_status = response
+                except (OSError, EOFError, pickle.PickleError, ValueError) as error:
+                    print(f"로비 선택 응답 오류: {error}")
+                    reconnect_to_server()
+                    network.last_lobby_request_at = 0
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 leave_lobby()
@@ -3734,14 +3755,8 @@ def fire_bullet():
 
     for _ in range(config.pellets):
         shot_angle = base_angle + math.radians(random.uniform(-config.spread_degrees, config.spread_degrees))
-        bullet_size_Up = config.bullet_size
-        if weapon_state.weapon_id == "sniper":
-            bullet_size_Up = config.bullet_size * 1.5
-        else:
-            bullet_size_Up = config.bullet_size
-            # 총알 발사\
         new_bullet = Bullet(
-            bullet_size_Up,
+            config.bullet_size,
             damage=config.damage,
             owner_id=network.player_id,
             weapon_id=weapon_state.weapon_id,

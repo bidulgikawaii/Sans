@@ -78,6 +78,7 @@ class TileGenerator(TileRenderingMixin):
             self.generate_flagdown_map(
                 FLAGDOWN_MAP_WIDTH_TILES,
                 FLAGDOWN_MAP_HEIGHT_TILES,
+                seed_value=seed_value,
             )
             return
 
@@ -176,7 +177,7 @@ class TileGenerator(TileRenderingMixin):
         self._vision_wall_rects = None
         self._vision_wall_buckets = None
 
-    def generate_flagdown_map(self, width_tiles, height_tiles):
+    def generate_flagdown_map(self, width_tiles, height_tiles, seed_value=None):
         """중앙 점령 구역과 좌우 대칭 엄폐물이 있는 플래그다운 전용 맵을 만듭니다."""
         self.game_mode = GAME_MODE_FLAGDOWN
         self.map_data.clear()
@@ -196,14 +197,34 @@ class TileGenerator(TileRenderingMixin):
                 )
 
         clear_radius = math.ceil(FLAGDOWN_CAPTURE_RADIUS / self.tile_size) + 2
-        barriers = (
-            (center_x - 15, center_y - 4, 3, 10),
-            (center_x + 12, center_y - 4, 3, 10),
-            (center_x - 28, center_y - 16, 8, 3),
-            (center_x + 20, center_y - 16, 8, 3),
-            (center_x - 28, center_y + 13, 8, 3),
-            (center_x + 20, center_y + 13, 8, 3),
+        barrier_layouts = (
+            (
+                (center_x - 15, center_y - 4, 3, 10),
+                (center_x + 12, center_y - 4, 3, 10),
+                (center_x - 28, center_y - 16, 8, 3),
+                (center_x + 20, center_y - 16, 8, 3),
+                (center_x - 28, center_y + 13, 8, 3),
+                (center_x + 20, center_y + 13, 8, 3),
+            ),
+            (
+                (center_x - 18, center_y - 7, 4, 14),
+                (center_x + 14, center_y - 7, 4, 14),
+                (center_x - 31, center_y - 19, 10, 3),
+                (center_x + 21, center_y - 19, 10, 3),
+                (center_x - 31, center_y + 16, 10, 3),
+                (center_x + 21, center_y + 16, 10, 3),
+            ),
+            (
+                (center_x - 13, center_y - 10, 3, 12),
+                (center_x + 10, center_y - 10, 3, 12),
+                (center_x - 34, center_y - 13, 12, 3),
+                (center_x + 22, center_y - 13, 12, 3),
+                (center_x - 34, center_y + 10, 12, 3),
+                (center_x + 22, center_y + 10, 12, 3),
+            ),
         )
+        layout_index = 0 if seed_value is None else seed_value % len(barrier_layouts)
+        barriers = barrier_layouts[layout_index]
         for block_x, block_y, block_width, block_height in barriers:
             if math.hypot(
                 block_x + block_width / 2 - center_x,

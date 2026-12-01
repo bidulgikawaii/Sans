@@ -73,6 +73,11 @@ class SpecialWeaponFeatureTests(unittest.TestCase):
         pellet = Bullet(4, weapon_id="shotgun")
         self.assertEqual(pellet.surface.get_width(), pellet.surface.get_height())
 
+    def test_sniper_bullet_uses_the_larger_shared_weapon_size(self):
+        sniper = WEAPONS["sniper"]
+
+        self.assertEqual(sniper.bullet_size, 12)
+
     def test_ultimate_laser_has_sustained_range_and_damage(self):
         self.assertGreaterEqual(PLASMA_CHARGE_DURATION_MS, 2000)
         self.assertGreaterEqual(PLASMA_BEAM_DURATION_MS, 2000)

@@ -3,6 +3,7 @@ from Config import MAIN_SCREEN_BACKGROUND_COLOR
 from FontAssets import get_game_font
 from Settings import MOUSE_SENSITIVITY_MAX, MOUSE_SENSITIVITY_MIN
 from GameModes import get_game_mode, get_game_modes
+from Config import GAME_MODE_FLAGDOWN
 from Settings import KEY_ACTION_LABELS
 
 
@@ -269,4 +270,79 @@ class MainScreenRenderer:
         mode_text = self.font.render(mode_name, True, (255, 220, 120))
         status_text = self.font.render(status_name, True, (220, 220, 220))
         self.surface.blit(mode_text, mode_text.get_rect(center=(self.screen_width // 2, 530)))
-        self.surface.blit(status_text, status_text.get_rect(center=(self.screen_width // 2, 570)) )
+        self.surface.blit(status_text, status_text.get_rect(center=(self.screen_width // 2, 570)))
+
+        controls = {"maps": {}, "teams": {}}
+        map_title = self.font.render("맵 투표", True, (235, 240, 250))
+        self.surface.blit(map_title, map_title.get_rect(center=(self.screen_width // 2, 615)))
+        options = lobby_status.get("map_options", ())
+        button_width = min(220, (self.screen_width - 100 - 36) // 3)
+        button_gap = 18
+        total_width = len(options) * button_width + max(0, len(options) - 1) * button_gap
+        first_x = (self.screen_width - total_width) // 2
+        for index, option in enumerate(options):
+            rect = pygame.Rect(
+                first_x + index * (button_width + button_gap), 642, button_width, 58
+            )
+            selected = option.get("id") == lobby_status.get("selected_map")
+            border = (255, 220, 120) if selected else (90, 120, 150)
+            pygame.draw.rect(self.surface, (22, 34, 52), rect, border_radius=6)
+            pygame.draw.rect(self.surface, border, rect, 2, border_radius=6)
+            label = self.font.render(
+                f"{option.get('label', '맵')}  {option.get('votes', 0)}표",
+                True,
+                (255, 235, 170) if selected else (225, 235, 245),
+            )
+            self.surface.blit(label, label.get_rect(center=rect.center))
+            controls["maps"][option.get("id")] = rect
+
+        if selected_game_mode == GAME_MODE_FLAGDOWN:
+            counts = lobby_status.get("team_counts", {})
+            own_team = lobby_status.get("team_id")
+            team_title = self.font.render("팀 선택", True, (235, 240, 250))
+            self.surface.blit(team_title, team_title.get_rect(center=(self.screen_width // 2, 735)))
+            team_specs = ((0, "청팀", (90, 180, 255)), (1, "홍팀", (255, 110, 125)))
+            team_gap = 24
+            team_width = min(280, (self.screen_width - 80 - team_gap) // 2)
+            team_start_x = (self.screen_width - team_width * 2 - team_gap) // 2
+            for index, (team_id, label, color) in enumerate(team_specs):
+                rect = pygame.Rect(
+                    team_start_x + index * (team_width + team_gap), 762, team_width, 58
+                )
+                pygame.draw.rect(self.surface, (22, 34, 52), rect, border_radius=6)
+                pygame.draw.rect(
+                    self.surface, color if own_team == team_id else (90, 120, 150),
+                    rect, 2, border_radius=6,
+                )
+                text = self.font.render(
+                    f"{label}  {counts.get(team_id, 0)}명", True, color
+                )
+                self.surface.blit(text, text.get_rect(center=rect.center))
+                controls["teams"][team_id] = rect
+
+            roster_title = self.font.render("대기 인원", True, (235, 240, 250))
+            self.surface.blit(roster_title, roster_title.get_rect(center=(self.screen_width // 2, 850)))
+            roster_width = min(280, (self.screen_width - 80) // 3)
+            roster_gap = 18
+            roster_total = roster_width * 3 + roster_gap * 2
+            roster_start = (self.screen_width - roster_total) // 2
+            roster_font = get_game_font(22)
+            for index, player in enumerate(lobby_status.get("players", ())):
+                column, row = index % 3, index // 3
+                team_id = player.get("team_id")
+                color = (90, 180, 255) if team_id == 0 else (255, 110, 125)
+                if team_id not in (0, 1):
+                    color = (200, 210, 220)
+                marker = "확인" if player.get("confirmed") else "대기"
+                player_name = str(player.get("name", "플레이어"))[:8]
+                text = roster_font.render(
+                    f"{player_name} · {marker}", True, color
+                )
+                rect = pygame.Rect(
+                    roster_start + column * (roster_width + roster_gap),
+                    875 + row * 34,
+                    roster_width,
+                    30,
+                )
+                self.surface.blit(text, text.get_rect(midleft=(rect.x + 8, rect.centery)))
+        return controls

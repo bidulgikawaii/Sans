@@ -57,8 +57,8 @@ WEAPONS = {
         vision_radius=WEAPON_VISION_RADIUS, vision_fov=120, vision_width=300,
     ),
     "sniper": WeaponConfig(
-    "저격총", damage=70, magazine_size=10, reserve_ammo=45, fire_interval=1.0,
-        reload_time=3.1, bullet_size=3, bullet_speed=80.0, recoil=8.0,
+    "저격총", damage=80, magazine_size=10, reserve_ammo=45, fire_interval=1.0,
+        reload_time=3.1, bullet_size=12, bullet_speed=80.0, recoil=8.0,
         bullet_lifetime=2.0, vision_shape="cone", vision_radius=WEAPON_VISION_RADIUS, vision_fov=180.0, vision_width=420.0,
     ),
     "smg": WeaponConfig(

@@ -513,10 +513,12 @@ def handle_client(conn, player_id):
                     if not is_game_mode_registered(requested_mode):
                         requested_mode = GAME_MODE_NORMAL
                     previous_mode = lobby.mode_for(player_id)
+                    requested_name = str(client_data.get("name", "")).strip()
                     accepted = lobby.join(
                         player_id,
                         requested_mode,
                         debug_enabled=bool(client_data.get("debug_enabled", False)),
+                        player_name=requested_name,
                     )
                     if accepted:
                         last_sent_bullet_event_ids[requested_mode] = (
@@ -528,7 +530,6 @@ def handle_client(conn, player_id):
                         last_sent_weapon_effect_event_ids[requested_mode] = (
                             match_events[requested_mode]["next_weapon_effect_event_id"] - 1
                         )
-                        requested_name = str(client_data.get("name", "")).strip()
                         player = players[player_id]
                         player["name"] = (
                             requested_name or f"유저_{player_id}"
@@ -692,6 +693,19 @@ def handle_client(conn, player_id):
                     lobby_status["accepted"] = accepted
                     if not accepted:
                         lobby_status["message"] = "로비에 참여하지 않은 플레이어입니다."
+                conn.sendall(pickle.dumps(lobby_status))
+                continue
+
+            if client_data.get("type") in ("lobby_map_vote", "lobby_team"):
+                with player_lock:
+                    if client_data.get("type") == "lobby_map_vote":
+                        accepted = lobby.vote_map(player_id, client_data.get("map_id"))
+                    else:
+                        accepted = lobby.set_team(player_id, client_data.get("team_id"))
+                    lobby_status = lobby.status(player_id)
+                    lobby_status["accepted"] = accepted
+                    if not accepted:
+                        lobby_status["message"] = "맵 투표 또는 팀 변경을 적용할 수 없습니다."
                 conn.sendall(pickle.dumps(lobby_status))
                 continue
 

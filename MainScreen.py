@@ -395,8 +395,12 @@ class MainScreenRenderer:
         )
         host_name = host.get("name", "미정") if host else "미정"
         host_text = lobby_font.render(
-            f"이번 경기 랜덤 방장: {host_name}"
-            + (" · 1~3 키로 맵 선택" if lobby_status.get("is_host") else ""),
+            f"방장: {host_name}"
+            + (
+                " · 전장 선택 권한 있음"
+                if lobby_status.get("is_host")
+                else " · 방장이 전장을 선택합니다"
+            ),
             True,
             (255, 220, 120),
         )
@@ -405,7 +409,15 @@ class MainScreenRenderer:
             host_text.get_rect(center=(self.screen_width // 2, layout["host"])),
         )
         map_title = get_game_font(22).render(
-            "맵 크기 투표 · 마우스로 선택 (방장은 1~3 키도 가능)",
+            (
+                "전장 선택 · 방장 전용 1 / 2 / 3 키"
+                if lobby_status.get("is_host") and selected_game_mode == GAME_MODE_FLAGDOWN
+                else (
+                    "방장이 전장을 선택합니다"
+                    if selected_game_mode == GAME_MODE_FLAGDOWN
+                    else "맵 크기 투표 · 마우스로 선택"
+                )
+            ),
             True,
             (235, 240, 250),
         )
@@ -436,16 +448,45 @@ class MainScreenRenderer:
             )
             selected = option.get("id") == lobby_status.get("selected_map")
             border = (255, 220, 120) if selected else (90, 120, 150)
-            pygame.draw.rect(self.surface, (20, 32, 50), rect, border_radius=10)
+            card_background = (24, 38, 58) if selected else (20, 32, 50)
+            pygame.draw.rect(self.surface, card_background, rect, border_radius=10)
             pygame.draw.rect(self.surface, border, rect, 2, border_radius=10)
-            vote_marker = " · 내 투표" if option.get("id") == lobby_status.get("map_vote") else ""
-            label = map_font.render(
-                f"{index + 1}. {option.get('label', '맵')}  {option.get('votes', 0)}표{vote_marker}",
-                True,
-                (255, 235, 170) if selected else (225, 235, 245),
-            )
+            if selected_game_mode == GAME_MODE_FLAGDOWN:
+                key_badge = pygame.Rect(rect.x + 10, rect.y + 10, 34, 34)
+                pygame.draw.rect(
+                    self.surface,
+                    (255, 220, 120) if selected else (75, 95, 118),
+                    key_badge,
+                    border_radius=8,
+                )
+                key_text = get_game_font(20).render(
+                    str(index + 1),
+                    True,
+                    (25, 35, 48) if selected else (225, 235, 245),
+                )
+                self.surface.blit(
+                    key_text,
+                    key_text.get_rect(center=key_badge.center),
+                )
+                status_text = "선택됨" if selected else "대기"
+                label = map_font.render(
+                    f"{option.get('label', '맵')}  ·  {status_text}",
+                    True,
+                    (255, 235, 170) if selected else (225, 235, 245),
+                )
+            else:
+                vote_marker = " · 내 투표" if option.get("id") == lobby_status.get("map_vote") else ""
+                label = map_font.render(
+                    f"{index + 1}. {option.get('label', '맵')}  {option.get('votes', 0)}표{vote_marker}",
+                    True,
+                    (255, 235, 170) if selected else (225, 235, 245),
+                )
             self.surface.blit(label, label.get_rect(center=rect.center))
-            controls["maps"][option.get("id")] = rect
+            if (
+                selected_game_mode != GAME_MODE_FLAGDOWN
+                or lobby_status.get("is_host", False)
+            ):
+                controls["maps"][option.get("id")] = rect
 
         if selected_game_mode == GAME_MODE_FLAGDOWN:
             own_team = lobby_status.get("team_id")

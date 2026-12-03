@@ -127,14 +127,22 @@ def _sync_remote_animation_deadlines(snapshot, now):
     for player_id in tuple(remote_melee_attack_deadlines):
         if player_id not in active_player_ids:
             remote_melee_attack_deadlines.pop(player_id, None)
+            remote_melee_swing_sounds_played.discard(player_id)
     for player_id, info in snapshot.items():
         player_key = str(player_id)
         attack_weapon_id = info.get("melee_attack_weapon_id")
         remaining_ms = max(0, int(info.get("melee_attack_ms_remaining", 0)))
         if attack_weapon_id in MELEE_WEAPON_IDS and remaining_ms > 0:
             remote_melee_attack_deadlines[player_key] = now + remaining_ms
+            if player_key not in remote_melee_swing_sounds_played:
+                remote_melee_swing_sounds_played.add(player_key)
+                if attack_weapon_id == "knife":
+                    play_weapon_sound(weapon_sounds, "sword_swing")
+                elif attack_weapon_id == "bat":
+                    play_weapon_sound(weapon_sounds, "bat_swing")
         else:
             remote_melee_attack_deadlines.pop(player_key, None)
+            remote_melee_swing_sounds_played.discard(player_key)
 
 
 def _snapshot_events(snapshot, key):
@@ -675,6 +683,7 @@ melee_attack_weapon_id = None
 running = True
 bullets = []
 remote_bullets = []
+remote_melee_swing_sounds_played = set()
 processed_bullet_events = set()
 processed_weapon_effect_event_ids = set()
 linked_clones = []
@@ -1231,6 +1240,7 @@ vision_shape_override = None
 
 def reset_match_state(regenerate_world=False, independent_world=False, world_seed=None):
     """새 경기에 들어갈 때 이전 경기의 클라이언트 상태를 초기화합니다."""
+    global match_spawn_index
     global match_result, result_started_at, system_message, heal_token, active_rune_tile, last_effect_tick, easter_egg_found, easter_egg_flash_until
     global pending_heal_amount, vision_skill_until, shield_hp, shield_token, haste_until
     global stealth_until, stealth_token, third_weapon_id, special_weapon_crate
@@ -1393,6 +1403,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     my_player.Hp = my_player.MaxHp
     my_player.protected_base_rects = ()
     my_player.is_dashing = False
+    if not isinstance(match_spawn_index, int):
+        match_spawn_index = 0
     if selected_game_mode == GAME_MODE_FLAGDOWN:
         spawn_tile_x, spawn_tile_y = FLAGDOWN_SPAWN_TILES[
             match_spawn_index % len(FLAGDOWN_SPAWN_TILES)
@@ -1747,6 +1759,8 @@ def LoadingView():
                             )
                     else:
                         match_spawn_index = response.get("spawn_index", 0)
+                        if not isinstance(match_spawn_index, int):
+                            match_spawn_index = 0
             elif response.get("type") == "match_cancelled":
                 selected_game_mode = GAME_MODE_NORMAL
                 local_match = False
@@ -3062,7 +3076,9 @@ def fire_knife():
     animation = bat_animation if attack_weapon_id == "bat" else blade_animation
     if attack_weapon_id != "scythe":
         animation.start(attack_started_at)
-    if attack_weapon_id == "bat":
+    if attack_weapon_id == "knife":
+        play_weapon_sound(weapon_sounds, "sword_swing")
+    elif attack_weapon_id == "bat":
         play_weapon_sound(weapon_sounds, "bat_swing")
 
     center_x, center_y = get_player_world_center(
@@ -3790,6 +3806,7 @@ def fire_plasma_cannon():
     beam["rendered_width"] = _plasma_beam_render_width(beam, camera_zoom)
     _prepare_plasma_beam_frames(beam)
     active_plasma_beams.append(beam)
+    play_weapon_sound(weapon_sounds, "laser_shoot")
     if not practice_mode_active and not debug_mode:
         pending_weapon_effect_requests.append({
             "type": "plasma_beam",
@@ -4757,6 +4774,24 @@ def GameFrame(practice_mode: bool = False):
                     fires_at = started_at + charge_ms
                     until = fires_at + duration_ms
                     if now < until:
+                        owner_info = server_players.get(effect_event.get("owner_id"))
+                        source_x = (
+                            float(owner_info.get("posX", effect_event["x1"]))
+                            if owner_info is not None
+                            else effect_event["x1"]
+                        )
+                        source_y = (
+                            float(owner_info.get("posY", effect_event["y1"]))
+                            if owner_info is not None
+                            else effect_event["y1"]
+                        )
+                        distance = math.hypot(
+                            source_x - local_sound_center[0],
+                            source_y - local_sound_center[1],
+                        )
+                        play_spatial_weapon_sound(
+                            weapon_sounds, "laser_shoot", distance
+                        )
                         beam = {
                             "x1": effect_event["x1"],
                             "y1": effect_event["y1"],

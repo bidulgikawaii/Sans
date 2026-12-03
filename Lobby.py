@@ -149,9 +149,28 @@ class LobbyState:
             return False
         if map_id not in {option["id"] for option in self.map_options[mode]}:
             return False
+        if mode == GAME_MODE_FLAGDOWN:
+            if player_id != self.host_ids[mode]:
+                return False
+            selected = next(
+                (
+                    option
+                    for option in self.map_options[mode]
+                    if option["id"] == map_id
+                ),
+                None,
+            )
+            if selected is None:
+                return False
+            self.world_seeds[mode] = selected["seed"]
+            return True
         self.map_votes[mode][player_id] = map_id
         self._refresh_world_seed(mode)
         return True
+
+    def set_map(self, player_id, map_id):
+        """방장 전용으로 플래그다운 전장을 선택합니다."""
+        return self.vote_map(player_id, map_id)
 
     def set_team(self, player_id, team_id):
         mode = self.mode_for(player_id)
@@ -194,6 +213,8 @@ class LobbyState:
     def _refresh_world_seed(self, mode):
         options = self.map_options[mode]
         if not options or self.started[mode]:
+            return
+        if mode == GAME_MODE_FLAGDOWN:
             return
         vote_counts = {
             option["id"]: sum(vote == option["id"] for vote in self.map_votes[mode].values())
@@ -389,7 +410,11 @@ class LobbyState:
         ready_count = len(player_ids & self.ready_players)
         total_players = len(player_ids)
         vote_counts = {
-            option["id"]: sum(vote == option["id"] for vote in self.map_votes[mode].values())
+            option["id"]: (
+                sum(vote == option["id"] for vote in self.map_votes[mode].values())
+                if mode != GAME_MODE_FLAGDOWN
+                else 0
+            )
             for option in self.map_options[mode]
         }
         self._refresh_world_seed(mode)
@@ -434,7 +459,11 @@ class LobbyState:
                 for option in self.map_options[mode]
             ],
             "selected_map": selected_map,
-            "map_vote": self.map_votes[mode].get(player_id) if player_id is not None else None,
+            "map_vote": (
+                None
+                if mode == GAME_MODE_FLAGDOWN
+                else self.map_votes[mode].get(player_id) if player_id is not None else None
+            ),
             "host_id": self.host_ids[mode],
             "is_host": player_id is not None and player_id == self.host_ids[mode],
             "player_id": player_id,

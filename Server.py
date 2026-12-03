@@ -708,7 +708,11 @@ def handle_client(conn, player_id):
                     lobby_status = lobby.status(player_id)
                     lobby_status["accepted"] = accepted
                     if not accepted:
-                        lobby_status["message"] = "맵 투표 또는 팀 변경을 적용할 수 없습니다."
+                        lobby_status["message"] = (
+                            "방장만 전장을 선택할 수 있습니다."
+                            if client_data.get("type") == "lobby_map_vote"
+                            else "팀 변경을 적용할 수 없습니다."
+                        )
                 conn.sendall(pickle.dumps(lobby_status))
                 continue
 

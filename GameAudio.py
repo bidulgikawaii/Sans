@@ -6,6 +6,10 @@ import pygame
 from Settings import settings
 
 _loaded_sounds = []
+_sound_volume_scales = {}
+SPATIAL_SOUND_RADII = (360, 720, 1080)
+SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
+BAT_SOUND_VOLUME_SCALE = 0.6
 
 WEAPON_SOUND_FILES = {
     "rifle_fire": "라이플 사운드.mp3",
@@ -33,7 +37,7 @@ WEAPON_RELOAD_SOUND_IDS = {
 
 
 # 오디오 자산이나 믹서 초기화 실패를 게임 전체의 시작 실패로 전파하지 않습니다.
-def load_effect_sound(filename):
+def load_effect_sound(filename, volume_scale=1.0):
     """효과음 파일이 없어도 게임이 실행되도록 선택적으로 로드합니다."""
     display_filename = filename
     filename = unicodedata.normalize("NFD", filename)
@@ -42,7 +46,9 @@ def load_effect_sound(filename):
     )
     try:
         sound = pygame.mixer.Sound(sound_path)
-        sound.set_volume(settings["sound_volume"])
+        sound_id = id(sound)
+        _sound_volume_scales[sound_id] = volume_scale
+        sound.set_volume(settings["sound_volume"] * volume_scale)
         _loaded_sounds.append(sound)
         return sound
     except (pygame.error, OSError) as error:
@@ -50,11 +56,12 @@ def load_effect_sound(filename):
         return None
 
 
-def play_effect_sound(sound, filename):
+def play_effect_sound(sound, filename, volume_scale=1.0):
     if sound is None:
         return None
     try:
-        sound.set_volume(settings["sound_volume"])
+        base_scale = _sound_volume_scales.get(id(sound), 1.0)
+        sound.set_volume(settings["sound_volume"] * base_scale * volume_scale)
         return sound.play()
     except pygame.error as error:
         print(f"[사운드 재생 실패] {filename}: {error}")
@@ -74,9 +81,31 @@ def queue_effect_sound(channel, sound, filename):
 
 def load_weapon_sounds():
     return {
-        sound_id: load_effect_sound(filename)
+        sound_id: load_effect_sound(
+            filename,
+            BAT_SOUND_VOLUME_SCALE if sound_id.startswith("bat_") else 1.0,
+        )
         for sound_id, filename in WEAPON_SOUND_FILES.items()
     }
+
+
+def spatial_sound_volume_scale(distance):
+    """Return the volume tier for a source's world distance from the listener."""
+    for radius, volume_scale in zip(
+        SPATIAL_SOUND_RADII, SPATIAL_SOUND_VOLUME_SCALES
+    ):
+        if distance <= radius:
+            return volume_scale
+    return SPATIAL_SOUND_VOLUME_SCALES[-1]
+
+
+def play_spatial_weapon_sound(sounds, sound_id, distance):
+    filename = WEAPON_SOUND_FILES[sound_id]
+    return play_effect_sound(
+        sounds.get(sound_id),
+        filename,
+        spatial_sound_volume_scale(distance),
+    )
 
 
 def play_weapon_sound(sounds, sound_id, followup_sound_id=None):
@@ -97,6 +126,6 @@ def set_effect_volume(volume):
     """로드된 효과음과 현재 재생 중인 채널에 음량을 즉시 반영합니다."""
     for sound in _loaded_sounds:
         try:
-            sound.set_volume(volume)
+            sound.set_volume(volume * _sound_volume_scales.get(id(sound), 1.0))
         except pygame.error as error:
             print(f"[사운드 음량 변경 실패]: {error}")

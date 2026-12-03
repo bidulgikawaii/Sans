@@ -35,6 +35,24 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(Settings.DEFAULT_KEY_BINDINGS["skill_action"], pygame.K_f)
         self.assertNotIn(pygame.K_f, Settings.RESERVED_KEYS)
 
+    def test_sound_zone_visibility_setting_is_loaded(self):
+        original_settings = Settings.settings.copy()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                settings_path = Path(directory) / "settings.json"
+                settings_path.write_text(
+                    json.dumps({"show_sound_zones": True}),
+                    encoding="utf-8",
+                )
+                Settings.settings["show_sound_zones"] = False
+                with patch.object(Settings, "SETTINGS_PATH", settings_path):
+                    Settings.load_settings()
+
+            self.assertTrue(Settings.settings["show_sound_zones"])
+        finally:
+            Settings.settings.clear()
+            Settings.settings.update(original_settings)
+
 
 if __name__ == "__main__":
     unittest.main()

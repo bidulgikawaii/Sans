@@ -70,6 +70,7 @@ settings = {
     "mouse_sensitivity": 1.0,
     "sound_volume": 0.7,
     "owned_skills_only": False,
+    "show_sound_zones": True,
 }
 key_bindings = DEFAULT_KEY_BINDINGS.copy()
 
@@ -92,6 +93,8 @@ def load_settings():
         settings["sound_volume"] = min(1.0, max(0.0, float(sound_volume)))
     if isinstance(saved.get("owned_skills_only"), bool):
         settings["owned_skills_only"] = saved["owned_skills_only"]
+    if isinstance(saved.get("show_sound_zones"), bool):
+        settings["show_sound_zones"] = saved["show_sound_zones"]
 
     saved_bindings = saved.get("key_bindings", {})
     if isinstance(saved_bindings, dict):

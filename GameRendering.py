@@ -8,6 +8,7 @@ from Config import (
     SPIRIT_TRIAL_CLONE_LIFETIME_MS,
     WARD_DISPLAY_RADIUS,
 )
+from GameAudio import SPATIAL_SOUND_RADII
 
 
 _scaled_images = {}
@@ -20,6 +21,42 @@ _HEALTH_COLORS = (pygame.Color("green"), pygame.Color("yellow"), pygame.Color("r
 WEAPON_DISPLAY_WORLD_SIZE = 54
 GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE = 66
 PLASMA_WEAPON_DISPLAY_SIZE = 128
+
+
+def draw_sound_range_mesh(surface, center, zoom):
+    colors = ((80, 220, 150), (245, 205, 85), (235, 115, 95))
+    center_x, center_y = round(center[0]), round(center[1])
+    previous_radius = 0
+    line_width = max(1, round(zoom))
+    for radius, color in zip(SPATIAL_SOUND_RADII, colors):
+        scaled_radius = max(1, round(radius * zoom))
+        middle_radius = max(1, round((previous_radius + radius) / 2 * zoom))
+        pygame.draw.circle(
+            surface,
+            color,
+            (center_x, center_y),
+            middle_radius,
+            line_width,
+        )
+        pygame.draw.circle(
+            surface,
+            color,
+            (center_x, center_y),
+            scaled_radius,
+            line_width + 1,
+        )
+        for spoke in range(12):
+            angle = math.tau * spoke / 12
+            start = (
+                round(center_x + math.cos(angle) * previous_radius * zoom),
+                round(center_y + math.sin(angle) * previous_radius * zoom),
+            )
+            end = (
+                round(center_x + math.cos(angle) * scaled_radius),
+                round(center_y + math.sin(angle) * scaled_radius),
+            )
+            pygame.draw.line(surface, color, start, end, line_width)
+        previous_radius = radius
 
 
 def held_weapon_display_size(weapon_id, zoom):

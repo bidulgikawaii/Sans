@@ -66,12 +66,14 @@ from GameRendering import (
     draw_skill_range,
     draw_stun_bolt,
     draw_stun_effect,
+    draw_sound_range_mesh,
     tint_player_image,
     smooth_player_position,
 )
 from GameAudio import (
     WEAPON_FIRE_SOUND_SEQUENCES,
     WEAPON_RELOAD_SOUND_IDS,
+    play_spatial_weapon_sound,
     load_effect_sound,
     load_weapon_sounds,
     play_effect_sound,
@@ -1223,6 +1225,7 @@ healing_item_count = 0
 last_healing_item_used_at = -HEAL_ITEM_COOLDOWN_MS
 minimap_visible = True
 weapon_state = WeaponState(main_weapon_id)
+bat_equip_sound_played = False
 vision_shape_override = None
 
 
@@ -1254,6 +1257,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global next_local_supply_id
     global practice_weapon_selection
     global practice_respawn_at
+    global bat_equip_sound_played
     global golden_sunset_started_at
     global _mine_render_surface
     global flaregun_used, flagdown_reward_notice, flagdown_reward_notice_until
@@ -1360,6 +1364,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     active_world_weather = None
     system_message = ""
     weapon_state.reset(main_weapon_id)
+    bat_equip_sound_played = False
     CameraPosX = CameraPosY = AimCameraPosX = AimCameraPosY = 0
     camera_fov = CAMERA_FOV
     camera_zoom = 1.0 / camera_fov
@@ -1527,6 +1532,9 @@ def SettingsView():
             elif buttons["owned_only"].collidepoint(event.pos):
                 settings["owned_skills_only"] = not settings["owned_skills_only"]
                 refresh_skill_inventory()
+                save_settings()
+            elif buttons["sound_zones"].collidepoint(event.pos):
+                settings["show_sound_zones"] = not settings["show_sound_zones"]
                 save_settings()
             else:
                 settings_key_waiting = next(
@@ -2658,6 +2666,7 @@ def activate_quick_slot(key, reinstall=False):
 def select_weapon(weapon_id):
     global system_message, vision_shape_override, main_weapon_id
     global weapon_fire_until, weapon_smoke_until, knife_attack_until, screen_shake
+    global bat_equip_sound_played
     if (
         weapon_state.unlimited_ammo
         and weapon_state.is_reloading_now()
@@ -2676,7 +2685,11 @@ def select_weapon(weapon_id):
     ):
         system_message = "게임 중에는 선택한 주무기, 권총, 칼, 4번 유니크 무기만 사용할 수 있습니다."
         return
-    was_bat_equipped = weapon_id == "bat" and weapon_state.weapon_id != "bat"
+    should_play_bat_equip_sound = (
+        weapon_id == "bat"
+        and weapon_state.weapon_id != "bat"
+        and not bat_equip_sound_played
+    )
     if weapon_state.select(weapon_id):
         vision_shape_override = None
         visibility_polygon_cache.clear()
@@ -2685,7 +2698,8 @@ def select_weapon(weapon_id):
         knife_attack_until = 0
         screen_shake = 0
         system_message = f"무기 변경: {weapon_state.config.name}"
-        if was_bat_equipped:
+        if should_play_bat_equip_sound:
+            bat_equip_sound_played = True
             play_weapon_sound(weapon_sounds, "bat_equip")
 
 
@@ -4039,6 +4053,9 @@ def handle_settings_overlay_event(event):
         elif buttons["owned_only"].collidepoint(event.pos):
             settings["owned_skills_only"] = not settings["owned_skills_only"]
             refresh_skill_inventory()
+            save_settings()
+        elif buttons["sound_zones"].collidepoint(event.pos):
+            settings["show_sound_zones"] = not settings["show_sound_zones"]
             save_settings()
         else:
             settings_key_waiting = next(
@@ -5903,6 +5920,13 @@ def GameFrame(practice_mode: bool = False):
     ):
         respawn_training_dummy()
 
+    heard_remote_shooters = set()
+    local_sound_center = get_player_world_center(
+        my_player.X,
+        my_player.Y,
+        IML.Player.get_width(),
+        IML.Player.get_height(),
+    )
     # 서버 스냅샷에는 같은 발사 이벤트가 모든 플레이어 항목에 포함될 수
     # 있으므로 event_id 기준으로 한 번만 생성합니다.
     for p_info in frame_server_players.values():
@@ -5924,6 +5948,17 @@ def GameFrame(practice_mode: bool = False):
             if bullet_info.get("owner_id") == network.player_id:
                 continue
             weapon_id = bullet_info.get("weapon_id", DEFAULT_WEAPON_ID)
+            sound_sequence = WEAPON_FIRE_SOUND_SEQUENCES.get(weapon_id)
+            owner_key = str(bullet_info.get("owner_id"))
+            if sound_sequence and owner_key not in heard_remote_shooters:
+                distance = math.hypot(
+                    bullet_info["x"] - local_sound_center[0],
+                    bullet_info["y"] - local_sound_center[1],
+                )
+                play_spatial_weapon_sound(
+                    weapon_sounds, sound_sequence[0], distance
+                )
+                heard_remote_shooters.add(owner_key)
             config = WEAPONS.get(weapon_id, WEAPONS[DEFAULT_WEAPON_ID])
             enemy_bullet = Bullet(
                 config.bullet_size,
@@ -6461,6 +6496,15 @@ def GameFrame(practice_mode: bool = False):
         if now < local_stun_until
         else (0, 0)
     )
+    if settings["show_sound_zones"]:
+        draw_sound_range_mesh(
+            display,
+            (
+                player_center_screen_x + local_stun_offset_x,
+                player_center_screen_y + local_stun_offset_y,
+            ),
+            camera_zoom,
+        )
     for marked_id, marked_player in frame_server_players.items():
         if marked_player.get("scythe_mark_ms_remaining", 0) <= 0:
             continue

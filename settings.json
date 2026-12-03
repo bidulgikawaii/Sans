@@ -2,6 +2,7 @@
   "mouse_sensitivity": 6.0,
   "sound_volume": 1.0,
   "owned_skills_only": true,
+  "show_sound_zones": true,
   "key_bindings": {
     "move_up": 119,
     "move_down": 115,

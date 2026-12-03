@@ -7,11 +7,15 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import pygame
 
+import GameAudio
 from GameAudio import (
     WEAPON_SOUND_FILES,
     load_weapon_sounds,
+    play_effect_sound,
     play_weapon_sound,
+    spatial_sound_volume_scale,
 )
+from unittest.mock import patch
 
 
 class GameAudioTests(unittest.TestCase):
@@ -64,6 +68,32 @@ class GameAudioTests(unittest.TestCase):
         play_weapon_sound(sounds, "shotgun_fire", "shotgun_interval")
 
         self.assertIs(channel.queued_sound, followup)
+
+    def test_spatial_sound_volume_has_three_distance_tiers(self):
+        self.assertEqual(spatial_sound_volume_scale(300), 1.0)
+        self.assertEqual(spatial_sound_volume_scale(500), 0.62)
+        self.assertEqual(spatial_sound_volume_scale(900), 0.3)
+        self.assertEqual(spatial_sound_volume_scale(1500), 0.3)
+
+    def test_effect_volume_respects_bat_and_distance_scales(self):
+        class FakeSound:
+            def __init__(self):
+                self.volume = None
+
+            def set_volume(self, volume):
+                self.volume = volume
+
+            def play(self):
+                return None
+
+        sound = FakeSound()
+        with (
+            patch.object(GameAudio, "settings", {"sound_volume": 0.7}),
+            patch.object(GameAudio, "_sound_volume_scales", {id(sound): 0.8}),
+        ):
+            play_effect_sound(sound, "bat.wav", 0.62)
+
+        self.assertAlmostEqual(sound.volume, 0.7 * 0.8 * 0.62)
 
 
 if __name__ == "__main__":

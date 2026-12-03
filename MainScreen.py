@@ -171,7 +171,8 @@ class MainScreenRenderer:
         pygame.draw.circle(self.surface, (255, 235, 170), (volume_knob_x, volume_slider.centery), 12)
         buttons["volume"] = volume_slider.inflate(24, 34)
 
-        toggle_rect = pygame.Rect(first_x, option_y + 164, total_width, 62)
+        toggle_width = (total_width - 14) // 2
+        toggle_rect = pygame.Rect(first_x, option_y + 164, toggle_width, 62)
         pygame.draw.rect(self.surface, (20, 30, 48), toggle_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), toggle_rect, 2, border_radius=6)
         toggle_label = self.font.render("보유한 스킬 아이콘만 표시", True, (235, 240, 250))
@@ -183,12 +184,37 @@ class MainScreenRenderer:
         self.surface.blit(toggle_text, toggle_text.get_rect(center=toggle_button.center))
         buttons["owned_only"] = toggle_rect
 
+        sound_zones_rect = pygame.Rect(
+            first_x + toggle_width + 14, option_y + 164, toggle_width, 62
+        )
+        pygame.draw.rect(self.surface, (20, 30, 48), sound_zones_rect, border_radius=6)
+        pygame.draw.rect(self.surface, (90, 120, 150), sound_zones_rect, 2, border_radius=6)
+        sound_zones_label = self.font.render("소리 범위 표시", True, (235, 240, 250))
+        self.surface.blit(
+            sound_zones_label,
+            (sound_zones_rect.x + 18, sound_zones_rect.y + 13),
+        )
+        sound_zones_value = "켜짐" if settings["show_sound_zones"] else "꺼짐"
+        sound_zones_text = self.font.render(sound_zones_value, True, (255, 220, 120))
+        sound_zones_button = pygame.Rect(
+            sound_zones_rect.right - 150, sound_zones_rect.y + 9, 118, 44
+        )
+        pygame.draw.rect(self.surface, (50, 65, 82), sound_zones_button, border_radius=5)
+        self.surface.blit(
+            sound_zones_text,
+            sound_zones_text.get_rect(center=sound_zones_button.center),
+        )
+        buttons["sound_zones"] = sound_zones_rect
+
         if waiting_action:
             guide_text = "변경할 키를 누르세요 · Esc 취소"
         else:
             guide_text = "키 변경 · 감도는 슬라이더/휠 조절 · 효과음 음량 조절"
         guide = self.font.render(guide_text, True, (180, 195, 215))
-        self.surface.blit(guide, guide.get_rect(center=(self.screen_width // 2, toggle_rect.bottom + 34)))
+        self.surface.blit(
+            guide,
+            guide.get_rect(center=(self.screen_width // 2, toggle_rect.bottom + 34)),
+        )
         back_rect = pygame.Rect(0, 0, 220, 60)
         back_rect.center = (self.screen_width // 2, self.screen_height - 70)
         pygame.draw.rect(self.surface, (20, 30, 48), back_rect, border_radius=6)

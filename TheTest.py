@@ -4679,6 +4679,12 @@ def GameFrame(practice_mode: bool = False):
         if hasattr(bullet, 'just_fired'):
             bullet.just_fired = False
 
+    local_sound_center = get_player_world_center(
+        my_player.X,
+        my_player.Y,
+        IML.Player.get_width(),
+        IML.Player.get_height(),
+    )
     try:
         server_raw = None
         if not is_practice_mode:
@@ -5956,12 +5962,6 @@ def GameFrame(practice_mode: bool = False):
         respawn_training_dummy()
 
     heard_remote_shooters = set()
-    local_sound_center = get_player_world_center(
-        my_player.X,
-        my_player.Y,
-        IML.Player.get_width(),
-        IML.Player.get_height(),
-    )
     # 서버 스냅샷에는 같은 발사 이벤트가 모든 플레이어 항목에 포함될 수
     # 있으므로 event_id 기준으로 한 번만 생성합니다.
     for p_info in frame_server_players.values():

@@ -58,6 +58,7 @@ class TileGenerator(TileRenderingMixin):
         self.map_height = 0
         self.map_revision = 0
         self.house_rects = []
+        self._rng = random.Random()
         self.world_surface = None
         self._scaled_world_surface = None
         self._scaled_world_zoom = None
@@ -75,7 +76,7 @@ class TileGenerator(TileRenderingMixin):
         # 인스턴스 초기화 단계에서의 임의 맵 생성(generate_map) 구문은 제거했습니다.
 
     def generate_map(self, width_tiles, height_tiles, seed_value=None, game_mode=None):
-        """★멀티플레이 동기화 핵심★: 서버 시드로 난수를 고정하여 모두에게 똑같은 집을 배치합니다."""
+        """시드로 맵을 재현하고 게임 전체 난수 상태는 변경하지 않습니다."""
         if game_mode == GAME_MODE_FLAGDOWN:
             self.generate_flagdown_map(
                 FLAGDOWN_MAP_WIDTH_TILES,
@@ -84,8 +85,7 @@ class TileGenerator(TileRenderingMixin):
             )
             return
 
-        if seed_value is not None:
-            random.seed(seed_value) # 👈 이 구문이 돌면서 모든 유저 컴퓨터의 난수 발생 순서가 고정됩니다.
+        self._rng = random.Random(seed_value)
 
         self.game_mode = game_mode
         self.map_data.clear() # 기존 데이터 초기화
@@ -118,10 +118,10 @@ class TileGenerator(TileRenderingMixin):
         while len(self.house_rects) < num_houses and attempts < num_houses * 10:
             attempts += 1
             # 맵 중앙 안쪽 안전한 좌표를 선택합니다.
-            house_w = random.randint(MAP_HOUSE_MIN_SIZE, MAP_HOUSE_MAX_SIZE)
-            house_h = random.randint(MAP_HOUSE_MIN_SIZE, MAP_HOUSE_MAX_SIZE)
-            house_x = random.randint(12, max(12, width_tiles - house_w - 12))
-            house_y = random.randint(12, max(12, height_tiles - house_h - 12))
+            house_w = self._rng.randint(MAP_HOUSE_MIN_SIZE, MAP_HOUSE_MAX_SIZE)
+            house_h = self._rng.randint(MAP_HOUSE_MIN_SIZE, MAP_HOUSE_MAX_SIZE)
+            house_x = self._rng.randint(12, max(12, width_tiles - house_w - 12))
+            house_y = self._rng.randint(12, max(12, height_tiles - house_h - 12))
 
             candidate = pygame.Rect(
                 house_x - MAP_HOUSE_PADDING,
@@ -150,8 +150,8 @@ class TileGenerator(TileRenderingMixin):
                         self.map_data[(hx, hy)] = Tile(tile_type=0, is_walkable=True)
             
             # ★ [추가] 집에 문 배치 (테두리 중 랜덤한 위치, 4개 방향 중 선택)
-            door_x = random.randint(house_x + 1, house_x + house_w - 4)
-            door_y = random.randint(house_y + 1, house_y + house_h - 4)
+            door_x = self._rng.randint(house_x + 1, house_x + house_w - 4)
+            door_y = self._rng.randint(house_y + 1, house_y + house_h - 4)
             door_sides = [
                 # 각 방향으로 세 칸을 열어 넓은 출입구를 만듭니다.
                 ((door_x, house_y), (door_x + 1, house_y), (door_x + 2, house_y)),  # 위쪽
@@ -159,21 +159,22 @@ class TileGenerator(TileRenderingMixin):
                 ((house_x, door_y), (house_x, door_y + 1), (house_x, door_y + 2)),  # 좌측
                 ((house_x + house_w - 1, door_y), (house_x + house_w - 1, door_y + 1), (house_x + house_w - 1, door_y + 2)),  # 우측
             ]
-            door_positions = random.choice(door_sides)
+            door_positions = self._rng.choice(door_sides)
             for door_pos in door_positions:
                 self.map_data[door_pos] = Tile(tile_type=2, is_walkable=True)  # 문은 통과 가능
             
             # 집마다 설정된 확률로 보물상자를 하나 배치합니다.
             # 확률은 Config.py의 MAP_TREASURE_CHANCE에서 조정합니다.
-            if random.random() < MAP_TREASURE_CHANCE and house_w > 2 and house_h > 2:
-                treasure_x = random.randint(house_x + 1, house_x + house_w - 2)
-                treasure_y = random.randint(house_y + 1, house_y + house_h - 2)
+            if self._rng.random() < MAP_TREASURE_CHANCE and house_w > 2 and house_h > 2:
+                treasure_x = self._rng.randint(house_x + 1, house_x + house_w - 2)
+                treasure_y = self._rng.randint(house_y + 1, house_y + house_h - 2)
                 self.map_data[(treasure_x, treasure_y)] = Tile(tile_type=3, is_walkable=True)  # 보물상자
 
         self._place_bushes()
         self._place_runes()
         self._place_furniture()
         self._place_central_water()
+        self._place_water_ponds()
 
         self._build_world_surface()
         self._visibility_cache.clear()
@@ -182,6 +183,7 @@ class TileGenerator(TileRenderingMixin):
 
     def generate_flagdown_map(self, width_tiles, height_tiles, seed_value=None):
         """중앙 점령 구역과 좌우 대칭 엄폐물이 있는 플래그다운 전용 맵을 만듭니다."""
+        self._rng = random.Random(seed_value)
         self.game_mode = GAME_MODE_FLAGDOWN
         self.map_data.clear()
         self.map_width = width_tiles
@@ -225,8 +227,34 @@ class TileGenerator(TileRenderingMixin):
                 (center_x - 34, center_y + 10, 12, 3),
                 (center_x + 22, center_y + 10, 12, 3),
             ),
+            (
+                (center_x - 24, center_y - 15, 3, 12),
+                (center_x + 21, center_y - 15, 3, 12),
+                (center_x - 38, center_y - 24, 13, 3),
+                (center_x + 25, center_y - 24, 13, 3),
+                (center_x - 38, center_y + 21, 13, 3),
+                (center_x + 25, center_y + 21, 13, 3),
+            ),
+            (
+                (center_x - 32, center_y - 12, 10, 3),
+                (center_x + 22, center_y - 12, 10, 3),
+                (center_x - 25, center_y - 26, 3, 12),
+                (center_x + 22, center_y - 26, 3, 12),
+                (center_x - 32, center_y + 10, 10, 3),
+                (center_x + 22, center_y + 10, 10, 3),
+            ),
+            (
+                (center_x - 20, center_y - 24, 3, 12),
+                (center_x + 17, center_y - 24, 3, 12),
+                (center_x - 38, center_y - 17, 12, 3),
+                (center_x + 26, center_y - 17, 12, 3),
+                (center_x - 38, center_y + 14, 12, 3),
+                (center_x + 26, center_y + 14, 12, 3),
+            ),
         )
-        layout_index = 0 if seed_value is None else seed_value % len(barrier_layouts)
+        layout_index = (
+            0 if seed_value is None else seed_value % len(barrier_layouts)
+        )
         barriers = barrier_layouts[layout_index]
         for block_x, block_y, block_width, block_height in barriers:
             if math.hypot(
@@ -240,6 +268,36 @@ class TileGenerator(TileRenderingMixin):
                         self.map_data[(x, y)] = Tile(
                             tile_type=1,
                             is_walkable=False,
+                        )
+
+        water_layouts = (
+            ((center_x - 32, center_y - 21, 3), (center_x + 31, center_y - 21, 3)),
+            ((center_x - 35, center_y + 19, 4), (center_x + 34, center_y + 19, 4)),
+            ((center_x - 27, center_y + 22, 3), (center_x + 26, center_y + 22, 3)),
+            ((center_x - 34, center_y - 13, 3), (center_x + 33, center_y - 13, 3)),
+            ((center_x - 25, center_y - 25, 4), (center_x + 24, center_y - 25, 4)),
+            ((center_x - 36, center_y + 8, 3), (center_x + 35, center_y + 8, 3)),
+        )
+        selected_water_layout = (
+            water_layouts[0]
+            if seed_value is None
+            else water_layouts[seed_value % len(water_layouts)]
+        )
+        for pool_x, pool_y, radius in selected_water_layout:
+            for tile_y in range(pool_y - radius, pool_y + radius + 1):
+                for tile_x in range(pool_x - radius, pool_x + radius + 1):
+                    if (
+                        (tile_x - pool_x) ** 2 + (tile_y - pool_y) ** 2
+                        > radius ** 2
+                        or not 0 < tile_x < width_tiles - 1
+                        or not 0 < tile_y < height_tiles - 1
+                    ):
+                        continue
+                    tile = self.map_data[(tile_x, tile_y)]
+                    if tile.tile_type == 0:
+                        self.map_data[(tile_x, tile_y)] = Tile(
+                            tile_type=6,
+                            is_walkable=True,
                         )
 
         self._build_world_surface()
@@ -330,19 +388,19 @@ class TileGenerator(TileRenderingMixin):
             and not any(house.collidepoint(x, y) for house in self.house_rects)
         }
         centers = list(available)
-        random.shuffle(centers)
+        self._rng.shuffle(centers)
         placed = 0
 
         for center_x, center_y in centers[:MAP_BUSH_CLUSTER_COUNT]:
             if placed >= MAP_BUSH_COUNT or (center_x, center_y) not in available:
                 continue
-            radius = random.randint(MAP_BUSH_CLUSTER_RADIUS_MIN, MAP_BUSH_CLUSTER_RADIUS_MAX)
+            radius = self._rng.randint(MAP_BUSH_CLUSTER_RADIUS_MIN, MAP_BUSH_CLUSTER_RADIUS_MAX)
             cluster = [
                 (tile_x, tile_y)
                 for tile_x, tile_y in available
                 if (tile_x - center_x) ** 2 + (tile_y - center_y) ** 2 <= radius ** 2
             ]
-            random.shuffle(cluster)
+            self._rng.shuffle(cluster)
             for tile_x, tile_y in cluster:
                 if placed >= MAP_BUSH_COUNT:
                     break
@@ -357,7 +415,7 @@ class TileGenerator(TileRenderingMixin):
             for position, tile in self.map_data.items()
             if tile.tile_type == 0
         ]
-        random.shuffle(available)
+        self._rng.shuffle(available)
         for tile_x, tile_y in available[:MAP_RUNE_COUNT]:
             self.map_data[(tile_x, tile_y)] = Tile(tile_type=5, is_walkable=True)
 
@@ -370,16 +428,16 @@ class TileGenerator(TileRenderingMixin):
             house_bottom = house.bottom - MAP_HOUSE_PADDING - 2
             if house_right - house_left < 4 or house_bottom - house_top < 3:
                 continue
-            if random.random() > MAP_FURNITURE_CHANCE:
+            if self._rng.random() > MAP_FURNITURE_CHANCE:
                 continue
 
-            bed_x = random.randint(house_left, house_right - 1)
-            bed_y = random.randint(house_top, house_bottom)
+            bed_x = self._rng.randint(house_left, house_right - 1)
+            bed_y = self._rng.randint(house_top, house_bottom)
             for tile_x in (bed_x, bed_x + 1):
                 self.map_data[(tile_x, bed_y)] = Tile(tile_type=7, is_walkable=False)
 
-            chair_x = random.randint(house_left, house_right)
-            chair_y = random.randint(house_top, house_bottom)
+            chair_x = self._rng.randint(house_left, house_right)
+            chair_y = self._rng.randint(house_top, house_bottom)
             if self.map_data[(chair_x, chair_y)].tile_type == 0:
                 self.map_data[(chair_x, chair_y)] = Tile(tile_type=8, is_walkable=False)
 
@@ -392,6 +450,43 @@ class TileGenerator(TileRenderingMixin):
                     tile = self.map_data.get((tile_x, tile_y))
                     if tile and tile.tile_type in (0, 5):
                         self.map_data[(tile_x, tile_y)] = Tile(tile_type=6, is_walkable=True)
+
+    def _place_water_ponds(self):
+        """시드에 따라 중앙 안전 구역과 구조물을 피해 작은 연못을 배치합니다."""
+        center_x = self.map_width // 2
+        center_y = self.map_height // 2
+        spawn_clearance = pygame.Rect(center_x - 18, center_y - 18, 37, 37)
+        pond_count = self._rng.randint(2, 4)
+        placed = 0
+
+        for _ in range(pond_count * 30):
+            if placed >= pond_count:
+                break
+            radius = self._rng.randint(2, 4)
+            pond_x = self._rng.randint(radius + 2, self.map_width - radius - 3)
+            pond_y = self._rng.randint(radius + 2, self.map_height - radius - 3)
+            pond_bounds = pygame.Rect(
+                pond_x - radius,
+                pond_y - radius,
+                radius * 2 + 1,
+                radius * 2 + 1,
+            )
+            if spawn_clearance.colliderect(pond_bounds) or any(
+                pond_bounds.colliderect(house) for house in self.house_rects
+            ):
+                continue
+
+            for tile_y in range(pond_y - radius, pond_y + radius + 1):
+                for tile_x in range(pond_x - radius, pond_x + radius + 1):
+                    if (tile_x - pond_x) ** 2 + (tile_y - pond_y) ** 2 > radius ** 2:
+                        continue
+                    tile = self.map_data[(tile_x, tile_y)]
+                    if tile.tile_type in (0, 5):
+                        self.map_data[(tile_x, tile_y)] = Tile(
+                            tile_type=6,
+                            is_walkable=True,
+                        )
+            placed += 1
 
     def is_in_bush(self, world_x, world_y):
         """월드 좌표가 덤불 안에 있는지 확인합니다."""

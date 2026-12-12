@@ -7,7 +7,7 @@ from Settings import settings
 
 _loaded_sounds = []
 _sound_volume_scales = {}
-SPATIAL_SOUND_RADII = (360, 720, 1080)
+SPATIAL_SOUND_RADII = (360, 520, 720)
 SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
 BAT_SOUND_VOLUME_SCALE = 0.6
 
@@ -93,6 +93,8 @@ def load_weapon_sounds():
 
 def spatial_sound_volume_scale(distance):
     """Return the volume tier for a source's world distance from the listener."""
+    if distance > SPATIAL_SOUND_RADII[-1]:
+        return 0.0
     for radius, volume_scale in zip(
         SPATIAL_SOUND_RADII, SPATIAL_SOUND_VOLUME_SCALES
     ):

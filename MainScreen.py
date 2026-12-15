@@ -1,5 +1,6 @@
 import pygame
 from Config import (
+    GAME_MODE_DEATHMATCH,
     GAME_MODE_FLAGDOWN,
     FLAGDOWN_TEAM_SPAWN_TILES,
     MAIN_SCREEN_BACKGROUND_COLOR,
@@ -91,7 +92,9 @@ class MainScreenRenderer:
         self.surface.blit(name_text, name_text.get_rect(center=name_button.center))
         return {"profile": profile_rect, "name": name_button, "settings": settings_rect}
 
-    def draw_settings(self, settings, key_bindings, waiting_action=None, overlay=False):
+    def draw_settings(
+        self, settings, key_bindings, waiting_action=None, overlay=False, notice=None
+    ):
         if overlay:
             veil = pygame.Surface(self.surface.get_size(), pygame.SRCALPHA)
             veil.fill((8, 12, 20, 230))
@@ -224,6 +227,22 @@ class MainScreenRenderer:
         )
         self.surface.blit(back_text, back_text.get_rect(center=back_rect.center))
         buttons["back"] = back_rect
+        if notice:
+            notice_rect = pygame.Rect(
+                0, 0, min(560, self.screen_width - 40), 76
+            )
+            notice_rect.center = (
+                self.screen_width // 2,
+                self.screen_height // 2,
+            )
+            pygame.draw.rect(
+                self.surface, (12, 18, 28), notice_rect, border_radius=8
+            )
+            pygame.draw.rect(
+                self.surface, (255, 190, 100), notice_rect, 2, border_radius=8
+            )
+            notice_text = self.font.render(notice, True, (255, 225, 175))
+            self.surface.blit(notice_text, notice_text.get_rect(center=notice_rect.center))
         return buttons
 
     def draw_mode_select(self):
@@ -255,7 +274,7 @@ class MainScreenRenderer:
         self._draw_background()
         title = self.font.render("닉네임을 입력하세요", True, (255, 235, 150))
         value = self.font.render(nickname or default_name, True, (240, 245, 255) if nickname else (140, 155, 180))
-        guide = self.font.render("Enter: 확인   R: 랜덤 이름   Esc: 뒤로", True, (190, 205, 225))
+        guide = self.font.render("Enter: 확인   F2: 랜덤 이름   Esc: 뒤로", True, (190, 205, 225))
         self.surface.blit(title, title.get_rect(center=(self.screen_width // 2, 330)))
         box = pygame.Rect(0, 0, 520, 70)
         box.center = (self.screen_width // 2, 450)
@@ -394,30 +413,29 @@ class MainScreenRenderer:
             None,
         )
         host_name = host.get("name", "미정") if host else "미정"
-        host_text = lobby_font.render(
-            f"방장: {host_name}"
-            + (
+        if selected_game_mode == GAME_MODE_DEATHMATCH:
+            host_label = "데스매치 전장은 무작위로 결정됩니다"
+        else:
+            host_label = f"방장: {host_name}" + (
                 " · 전장 선택 권한 있음"
                 if lobby_status.get("is_host")
                 else " · 방장이 전장을 선택합니다"
-            ),
-            True,
-            (255, 220, 120),
-        )
+            )
+        host_text = lobby_font.render(host_label, True, (255, 220, 120))
         self.surface.blit(
             host_text,
             host_text.get_rect(center=(self.screen_width // 2, layout["host"])),
         )
+        if selected_game_mode == GAME_MODE_DEATHMATCH:
+            map_title_label = "데스매치 · 무작위 전장"
+        elif selected_game_mode == GAME_MODE_FLAGDOWN and lobby_status.get("is_host"):
+            map_title_label = "전장 선택 · 방장 전용 1 / 2 / 3 키"
+        elif selected_game_mode == GAME_MODE_FLAGDOWN:
+            map_title_label = "방장이 전장을 선택합니다"
+        else:
+            map_title_label = "맵 크기 투표 · 마우스로 선택"
         map_title = get_game_font(22).render(
-            (
-                "전장 선택 · 방장 전용 1 / 2 / 3 키"
-                if lobby_status.get("is_host") and selected_game_mode == GAME_MODE_FLAGDOWN
-                else (
-                    "방장이 전장을 선택합니다"
-                    if selected_game_mode == GAME_MODE_FLAGDOWN
-                    else "맵 크기 투표 · 마우스로 선택"
-                )
-            ),
+            map_title_label,
             True,
             (235, 240, 250),
         )
@@ -425,7 +443,11 @@ class MainScreenRenderer:
             map_title,
             map_title.get_rect(center=(self.screen_width // 2, layout["map_title"])),
         )
-        options = lobby_status.get("map_options", ())
+        options = (
+            ()
+            if selected_game_mode == GAME_MODE_DEATHMATCH
+            else lobby_status.get("map_options", ())
+        )
         if not isinstance(options, (list, tuple)):
             options = ()
         options = [option for option in options if isinstance(option, dict)]

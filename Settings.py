@@ -16,7 +16,7 @@ KEY_ACTION_LABELS = {
     "skill_inventory": "스킬 인벤토리",
     "healing_inventory": "회복 아이템 창",
     "use_healing": "회복 아이템 사용",
-    "skill_action": "스킬 사용 / 텔레포트",
+    "skill_action": "텔레포트",
     "reload": "재장전",
     "slot_q": "스킬 슬롯 1",
     "slot_e": "스킬 슬롯 2",
@@ -119,6 +119,13 @@ def save_settings():
 
 def get_key(action):
     return key_bindings[action]
+
+
+def is_key_in_use(action, key):
+    return any(
+        other_action != action and bound_key == key
+        for other_action, bound_key in key_bindings.items()
+    )
 
 
 def key_label(action):

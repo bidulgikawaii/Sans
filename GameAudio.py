@@ -7,6 +7,7 @@ from Settings import settings
 
 _loaded_sounds = []
 _sound_volume_scales = {}
+_scheduled_effect_sounds = []
 SPATIAL_SOUND_RADII = (360, 520, 720)
 SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
 BAT_SOUND_VOLUME_SCALE = 0.6
@@ -68,6 +69,36 @@ def play_effect_sound(sound, filename, volume_scale=1.0):
     except pygame.error as error:
         print(f"[사운드 재생 실패] {filename}: {error}")
         return None
+
+
+def schedule_effect_sound(sound, filename, delay_ms, volume_scale=1.0, now=None):
+    if sound is None:
+        return False
+    if delay_ms < 0:
+        raise ValueError("delay_ms must be non-negative")
+    scheduled_at = pygame.time.get_ticks() if now is None else now
+    _scheduled_effect_sounds.append(
+        (scheduled_at + delay_ms, sound, filename, volume_scale)
+    )
+    return True
+
+
+def play_scheduled_effect_sounds(now=None):
+    if now is None:
+        now = pygame.time.get_ticks()
+    due_sounds = []
+    pending_sounds = []
+    for scheduled_at, sound, filename, volume_scale in _scheduled_effect_sounds:
+        if scheduled_at <= now:
+            due_sounds.append((sound, filename, volume_scale))
+        else:
+            pending_sounds.append(
+                (scheduled_at, sound, filename, volume_scale)
+            )
+    _scheduled_effect_sounds[:] = pending_sounds
+    for sound, filename, volume_scale in due_sounds:
+        play_effect_sound(sound, filename, volume_scale)
+    return len(due_sounds)
 
 
 def queue_effect_sound(channel, sound, filename):

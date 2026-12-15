@@ -3,6 +3,7 @@ import random
 
 from Config import (
     GAME_MODE_DEBUG,
+    GAME_MODE_DEATHMATCH,
     GAME_MODE_FLAGDOWN,
     GAME_MODE_NORMAL,
     FLAGDOWN_TEAM_SPAWN_TILES,
@@ -114,7 +115,8 @@ class LobbyState:
         if player_name:
             self.player_names[player_id] = str(player_name)[:16]
         if self.world_seeds[mode] is None:
-            first_seed = random.SystemRandom().getrandbits(32)
+            randomizer = random.SystemRandom()
+            first_seed = randomizer.getrandbits(32)
             size_options = (
                 tuple(
                     {
@@ -136,14 +138,23 @@ class LobbyState:
                 }
                 for index, size_option in enumerate(size_options)
             ]
-            default_index = 0 if mode == GAME_MODE_FLAGDOWN else 1
-            self.world_seeds[mode] = self.map_options[mode][default_index]["seed"]
+            if mode == GAME_MODE_DEATHMATCH:
+                selected_option = randomizer.choice(self.map_options[mode])
+            else:
+                default_index = 0 if mode == GAME_MODE_FLAGDOWN else 1
+                selected_option = self.map_options[mode][default_index]
+            self.world_seeds[mode] = selected_option["seed"]
             self.world_weather[mode] = random.SystemRandom().choice(("rain", "snow"))
         return True
 
     def vote_map(self, player_id, map_id):
         mode = self.mode_for(player_id)
-        if mode is None or self.started[mode] or self.start_at[mode] is not None:
+        if (
+            mode is None
+            or mode == GAME_MODE_DEATHMATCH
+            or self.started[mode]
+            or self.start_at[mode] is not None
+        ):
             return False
         if not isinstance(map_id, str):
             return False
@@ -214,7 +225,7 @@ class LobbyState:
         options = self.map_options[mode]
         if not options or self.started[mode]:
             return
-        if mode == GAME_MODE_FLAGDOWN:
+        if mode in (GAME_MODE_FLAGDOWN, GAME_MODE_DEATHMATCH):
             return
         vote_counts = {
             option["id"]: sum(vote == option["id"] for vote in self.map_votes[mode].values())

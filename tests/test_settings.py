@@ -33,7 +33,20 @@ class SettingsTests(unittest.TestCase):
 
     def test_skill_action_key_is_configurable(self):
         self.assertEqual(Settings.DEFAULT_KEY_BINDINGS["skill_action"], pygame.K_f)
+        self.assertEqual(Settings.KEY_ACTION_LABELS["skill_action"], "텔레포트")
         self.assertNotIn(pygame.K_f, Settings.RESERVED_KEYS)
+
+    def test_key_conflicts_only_match_other_actions(self):
+        original_bindings = Settings.key_bindings.copy()
+        try:
+            Settings.key_bindings["skill_action"] = pygame.K_f
+            Settings.key_bindings["use_healing"] = pygame.K_h
+
+            self.assertTrue(Settings.is_key_in_use("skill_action", pygame.K_h))
+            self.assertFalse(Settings.is_key_in_use("skill_action", pygame.K_f))
+        finally:
+            Settings.key_bindings.clear()
+            Settings.key_bindings.update(original_bindings)
 
     def test_sound_zone_visibility_setting_is_loaded(self):
         original_settings = Settings.settings.copy()

@@ -1,5 +1,6 @@
 import time
 import unittest
+from unittest.mock import patch
 
 from Config import GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN
 from Lobby import LobbyState
@@ -40,14 +41,20 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(status["map_options"][2]["votes"], 0)
         self.assertEqual(status["map_vote"], None)
 
-    def test_deathmatch_map_votes_select_map_size(self):
-        self.assertTrue(
-            self.lobby.join(
-                "alpha",
-                GAME_MODE_DEATHMATCH,
-                player_name="이름_alpha",
+    def test_deathmatch_picks_random_map_without_votes(self):
+        with patch("Lobby.random.SystemRandom") as system_random:
+            randomizer = system_random.return_value
+            randomizer.getrandbits.return_value = 12345
+            randomizer.choice.side_effect = lambda options: (
+                options[2] if isinstance(options[0], dict) else options[1]
             )
-        )
+            self.assertTrue(
+                self.lobby.join(
+                    "alpha",
+                    GAME_MODE_DEATHMATCH,
+                    player_name="이름_alpha",
+                )
+            )
         self.assertTrue(
             self.lobby.join(
                 "bravo",
@@ -57,23 +64,12 @@ class LobbyTests(unittest.TestCase):
         )
 
         status = self.lobby.status("alpha")
-        self.assertEqual(
-            [option["label"] for option in status["map_options"]],
-            ["대형 맵", "중형 맵", "소형 맵"],
-        )
-        self.assertEqual(status["map_size"], "medium")
-        self.assertEqual(status["map_dimensions"], (160, 160))
-
-        self.assertTrue(self.lobby.vote_map("alpha", "map_1"))
-        status = self.lobby.status("bravo")
-        self.assertEqual(status["map_size"], "large")
-        self.assertEqual(status["map_dimensions"], (192, 192))
-
-        self.assertTrue(self.lobby.vote_map("alpha", "map_3"))
-        self.assertTrue(self.lobby.vote_map("bravo", "map_3"))
-        status = self.lobby.status("alpha")
+        self.assertEqual(status["selected_map"], "map_3")
         self.assertEqual(status["map_size"], "small")
         self.assertEqual(status["map_dimensions"], (128, 128))
+        self.assertEqual(self.lobby.map_votes[GAME_MODE_DEATHMATCH], {})
+        self.assertFalse(self.lobby.vote_map("alpha", "map_1"))
+        self.assertEqual(self.lobby.status("alpha")["selected_map"], "map_3")
 
     def test_team_choices_are_kept_and_unassigned_players_wait(self):
         self.join_players(("alpha", "bravo", "charlie"))

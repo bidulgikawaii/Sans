@@ -14,6 +14,7 @@ from GameAudio import SPATIAL_SOUND_RADII
 _scaled_images = {}
 _player_tint_cache = {}
 _cooldown_overlays = {}
+_cooldown_text_surfaces = {}
 _damage_text_surfaces = {}
 _skill_range_surfaces = {}
 _HEALTH_FRAME_COLOR = pygame.Color("gray20")
@@ -630,25 +631,36 @@ def draw_skill_range(surface, world_x, world_y, world_radius, camera_x, camera_y
     surface.blit(overlay, (center_x - radius - 1, center_y - radius - 1))
 
 
-def draw_quick_slot_cooldowns(surface, slots, cooldowns, font):
+def draw_quick_slot_cooldowns(
+    surface, slots, cooldowns, font, teleport_rect=None, teleport_font=None
+):
+    slots = tuple(slots)
     now = pygame.time.get_ticks()
+    teleport_slot = next(
+        (slot for slot in slots if slot.assigned_skill == "텔포"), None
+    )
+    teleport_display_rect = teleport_rect
+    if teleport_display_rect is None and teleport_slot is not None:
+        teleport_display_rect = teleport_slot.rect
+    teleport_end_time = cooldowns.get("텔포", 0)
+    if teleport_display_rect is not None and teleport_end_time > now:
+        draw_cooldown_indicator(
+            surface,
+            teleport_display_rect,
+            teleport_end_time - now,
+            TELEPORT_COOLDOWN_MS,
+            teleport_font if teleport_font is not None else font,
+            (150, 255, 170),
+            dim=False,
+        )
+
     for slot in slots:
-        if not slot.assigned_skill:
+        if not slot.assigned_skill or slot.assigned_skill == "텔포":
             continue
         end_time = cooldowns.get(slot.assigned_skill, 0)
         if end_time <= now:
             continue
         remain = max(0.0, (end_time - now) / 1000.0)
-        if slot.assigned_skill == "텔포":
-            draw_cooldown_indicator(
-                surface,
-                slot.rect,
-                end_time - now,
-                TELEPORT_COOLDOWN_MS,
-                font,
-                (180, 255, 180),
-            )
-            continue
         overlay_size = (slot.rect.width, slot.rect.height)
         overlay = _cooldown_overlays.get(overlay_size)
         if overlay is None:
@@ -661,22 +673,24 @@ def draw_quick_slot_cooldowns(surface, slots, cooldowns, font):
 
 
 def draw_cooldown_indicator(
-    surface, rect, remaining_ms, duration_ms, font, color=(180, 255, 180)
+    surface, rect, remaining_ms, duration_ms, font, color=(180, 255, 180),
+    dim=True,
 ):
-    """Dim an item and show its remaining cooldown as a shrinking radial arc."""
+    """Show an item's remaining cooldown as a shrinking radial arc."""
     remaining = max(0, min(duration_ms, remaining_ms))
     if duration_ms <= 0 or remaining <= 0:
         return
     ratio = remaining / duration_ms
-    overlay_size = rect.size
-    overlay = _cooldown_overlays.get(overlay_size)
-    if overlay is None:
-        overlay = pygame.Surface(overlay_size, pygame.SRCALPHA)
-        pygame.draw.rect(
-            overlay, (0, 0, 0, 170), overlay.get_rect(), border_radius=8
-        )
-        _cooldown_overlays[overlay_size] = overlay
-    surface.blit(overlay, rect.topleft)
+    if dim:
+        overlay_size = rect.size
+        overlay = _cooldown_overlays.get(overlay_size)
+        if overlay is None:
+            overlay = pygame.Surface(overlay_size, pygame.SRCALPHA)
+            pygame.draw.rect(
+                overlay, (0, 0, 0, 170), overlay.get_rect(), border_radius=8
+            )
+            _cooldown_overlays[overlay_size] = overlay
+        surface.blit(overlay, rect.topleft)
     ring_rect = rect.inflate(-10, -10)
     pygame.draw.arc(
         surface,
@@ -686,7 +700,14 @@ def draw_cooldown_indicator(
         -math.pi / 2 + math.tau * ratio,
         max(2, rect.width // 18),
     )
-    text = font.render(f"{remaining / 1000:.1f}s", True, (255, 255, 255))
+    text_value = f"{remaining / 1000:.1f}s"
+    text_key = (text_value, id(font))
+    text = _cooldown_text_surfaces.get(text_key)
+    if text is None:
+        text = font.render(text_value, True, (255, 255, 255))
+        if len(_cooldown_text_surfaces) >= 256:
+            _cooldown_text_surfaces.clear()
+        _cooldown_text_surfaces[text_key] = text
     surface.blit(text, text.get_rect(center=rect.center))
 
 

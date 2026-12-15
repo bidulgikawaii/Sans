@@ -2,7 +2,7 @@ import unittest
 
 import pygame
 
-from Config import GAME_MODE_FLAGDOWN
+from Config import GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN
 from FontAssets import get_game_font
 from MainScreen import MainScreenRenderer
 
@@ -85,6 +85,23 @@ class MainScreenTests(unittest.TestCase):
         controls = renderer.draw_loading(status, GAME_MODE_FLAGDOWN, 12)
 
         self.assertIn(None, controls["teams"])
+
+    def test_deathmatch_lobby_has_no_map_selection_controls(self):
+        surface = pygame.Surface((1280, 720))
+        renderer = MainScreenRenderer(
+            surface,
+            {"GameStart": pygame.Surface((300, 90))},
+            get_game_font(30),
+            surface.get_size(),
+        )
+
+        controls = renderer.draw_loading(
+            self.make_lobby_status(),
+            GAME_MODE_DEATHMATCH,
+            12,
+        )
+
+        self.assertEqual(controls["maps"], {})
 
 
 if __name__ == "__main__":

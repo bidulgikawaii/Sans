@@ -17,6 +17,13 @@ from GoldenRevolverEffects import (
 )
 
 
+def remote_bullet_age_seconds(age_ms, lifetime_seconds):
+    age_seconds = max(0, int(age_ms)) / 1000
+    if age_seconds >= lifetime_seconds:
+        return None
+    return age_seconds
+
+
 _BULLET_IMAGE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "Image", BULLET_IMAGE_FILE
 )
@@ -250,10 +257,7 @@ class Bullet:
 
     def draw(self, display, camera_x=0, camera_y=0, zoom=1.0, force_visible=False):
         # 활성화 상태일 때만 메인 화면(display)에 총알 그리기
-        if self.is_active and (
-            self.weapon_id != "Revolver_golden"
-            or getattr(self, "aim_released", True)
-        ):
+        if self.is_active:
             animation_elapsed_ms = max(
                 0, round((time.monotonic() - self.spawn_time) * 1000)
             )
@@ -295,6 +299,35 @@ class Bullet:
 
             center_x = (self.x - camera_x) * zoom
             center_y = (self.y - camera_y) * zoom
+            if self.weapon_id == "Revolver_golden":
+                direction = math.radians(self.angle)
+                center = (round(center_x), round(center_y))
+                trail_start = (
+                    round(center_x - math.cos(direction) * 44 * zoom),
+                    round(center_y - math.sin(direction) * 44 * zoom),
+                )
+                pygame.draw.line(
+                    display,
+                    (255, 151, 34),
+                    trail_start,
+                    center,
+                    max(3, round(12 * zoom)),
+                )
+                pygame.draw.line(
+                    display,
+                    (255, 235, 137),
+                    trail_start,
+                    center,
+                    max(1, round(3 * zoom)),
+                )
+                pulse = 1.0 + 0.12 * math.sin(pygame.time.get_ticks() * 0.03)
+                pygame.draw.circle(
+                    display,
+                    (255, 216, 92),
+                    center,
+                    max(7, round(12 * zoom * pulse)),
+                    max(1, round(2 * zoom)),
+                )
             if self.weapon_id == "sniper" and len(self.trail_positions) > 1:
                 trail_points = [
                     (round((x - camera_x) * zoom), round((y - camera_y) * zoom))

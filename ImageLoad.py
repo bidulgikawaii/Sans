@@ -12,6 +12,7 @@ from Config import (
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SKILL_ICON_SIZE,
+    SKILL_PANEL_SIZE,
 )
 
 
@@ -165,10 +166,13 @@ class Imageload:
             if frame is not None
         ]
         self.HpBar = self._load_image_file(self.root / "HpBar.png")
-        self.HealIcon = self._load_scaled_image("Heal_Icon.png", (40, 40))
+        self.HealIcon = self._load_scaled_image("Heal_Icon.png", (72, 72))
         self.SkillWindow = self._load_image_file(self.root / "SkillWindow.png")
         self.QuickSlot = self._load_image_file(self.root / "QuickSlot.png")
-        self.TpStatue = self._load_scaled_image("TpStatue.png", (64, 96))
+        self.TpStatue = self._load_scaled_image(
+            "TpStatue.png",
+            (SKILL_PANEL_SIZE[1], SKILL_PANEL_SIZE[1]),
+        )
         self.WardSet = self._load_scaled_image("ward_Set.PNG", (160, 160))
         hurt = self._load_image_file(self.root / "Hurt.png")
         self.Hurt = (

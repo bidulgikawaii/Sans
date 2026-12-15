@@ -36,6 +36,7 @@ from Settings import (
     MOUSE_SENSITIVITY_MIN,
     RESERVED_KEYS,
     get_key,
+    is_key_in_use,
     key_label,
     key_bindings,
     save_settings,
@@ -77,7 +78,9 @@ from GameAudio import (
     load_effect_sound,
     load_weapon_sounds,
     play_effect_sound,
+    play_scheduled_effect_sounds,
     play_weapon_sound,
+    schedule_effect_sound,
     set_effect_volume,
 )
 from Zone import MagneticZone
@@ -163,6 +166,8 @@ display = pygame.display.set_mode((ScreenX, ScreenY), pygame.SCALED, 32)
 clock = pygame.time.Clock()
 ScreenState = "NameInputView"
 settings_key_waiting = None
+key_conflict_notice_until = 0
+KEY_CONFLICT_NOTICE_MS = 2000
 settings_overlay_open = False
 settings_dragging = None
 spectator_mode = SpectatorMode()
@@ -203,6 +208,7 @@ def get_map_world_size():
 # [커스텀 가능] 게임 전체에서 사용할 기본 폰트입니다. 서체와 크기를 여기서 조정합니다.
 GuiFont = get_game_font(30)
 KillFeedFont = get_game_font(20)
+SystemMessageFont = get_game_font(26)
 BannerFont = get_game_font(54)
 EndCountdownFont = get_game_font(112)
 RuneAlertFont = get_game_font(24)
@@ -730,6 +736,9 @@ flagdown_reward_notice_until = 0
 flagdown_reward_notice_image = None
 flaregun_used = False
 knife_attack_until = 0
+knife_hitstop_until = 0
+knife_hitstop_frame = None
+last_hit_sound_at = -HIT_SOUND_COOLDOWN_MS
 hurt_flash_started_at = 0
 supply_drops = []
 pending_supply_spawn_requests = []
@@ -1217,6 +1226,7 @@ def collect_treasure(tile_position, from_bullet=False):
 
 
 skill_bomb_sound = load_effect_sound("skill_bomb.mp3")
+hit_effect_sound = load_effect_sound("Hit.wav", 0.3)
 skill_sounds = {
     "폭탄받아라!": skill_bomb_sound,
     "자폭": skill_bomb_sound,
@@ -1250,6 +1260,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global CameraPosX, CameraPosY, AimCameraPosX, AimCameraPosY
     global camera_fov, camera_zoom
     global Weapon_Angle, vision_angle, Weapon_Pos, screen_shake, knife_attack_until
+    global knife_hitstop_until, knife_hitstop_frame
+    global last_hit_sound_at
     global melee_attack_weapon_id
     global hurt_flash_started_at, shield_hp, shield_token
     global bush_entered_at, next_bush_leaf_at
@@ -1383,6 +1395,9 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     Weapon_Pos = (0, 0)
     screen_shake = 0
     knife_attack_until = 0
+    knife_hitstop_until = 0
+    knife_hitstop_frame = None
+    last_hit_sound_at = -HIT_SOUND_COOLDOWN_MS
     melee_attack_weapon_id = None
     hurt_flash_started_at = 0
     bush_entered_at = 0
@@ -1482,7 +1497,18 @@ def MainView():
 
 def SettingsView():
     global running, ScreenState, settings_key_waiting
-    buttons = main_screen.draw_settings(settings, key_bindings, settings_key_waiting)
+    global key_conflict_notice_until
+    conflict_notice = (
+        "해당 키는 사용중입니다."
+        if pygame.time.get_ticks() < key_conflict_notice_until
+        else None
+    )
+    buttons = main_screen.draw_settings(
+        settings,
+        key_bindings,
+        settings_key_waiting,
+        notice=conflict_notice,
+    )
 
     def update_sensitivity(mouse_x):
         track = buttons["sensitivity"]
@@ -1523,8 +1549,10 @@ def SettingsView():
                 continue
             if event.key in RESERVED_KEYS:
                 continue
-            if event.key in key_bindings.values() and key_bindings[settings_key_waiting] != event.key:
-                system_message = "이미 다른 기능에 지정된 키입니다."
+            if is_key_in_use(settings_key_waiting, event.key):
+                key_conflict_notice_until = (
+                    pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
+                )
                 continue
             key_bindings[settings_key_waiting] = event.key
             settings_key_waiting = None
@@ -1672,7 +1700,7 @@ def NameInputView():
                 ScreenState = "MainView"
             elif event.key == pygame.K_BACKSPACE:
                 player_name = player_name[:-1]
-            elif event.key == pygame.K_r:
+            elif event.key == pygame.K_F2:
                 player_name = generate_random_player_name()
             elif event.key == pygame.K_RETURN:
                 player_name = player_name.strip() or generate_random_player_name()
@@ -1855,7 +1883,10 @@ def LoadingView():
             if event.key == pygame.K_ESCAPE:
                 leave_lobby()
                 ScreenState = "ModeSelectView"
-            elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            elif (
+                event.key in (pygame.K_1, pygame.K_2, pygame.K_3)
+                and selected_game_mode != GAME_MODE_DEATHMATCH
+            ):
                 map_index = event.key - pygame.K_1
                 options = network.lobby_status.get("map_options", ())
                 if (
@@ -2384,7 +2415,8 @@ def activate_quick_slot(key, reinstall=False):
             else SKILL_COOLDOWN_MS
         )
         skill_cooldowns[skill_name] = now + cooldown
-    play_effect_sound(skill_sounds.get(skill_name), skill_name)
+    if skill_name not in ("폭탄받아라!", "자폭"):
+        play_effect_sound(skill_sounds.get(skill_name), skill_name)
     if skill_name not in ("자폭", "텔포"):
         pending_spectator_skill_events.append({
             "skill": skill_name,
@@ -2430,6 +2462,12 @@ def activate_quick_slot(key, reinstall=False):
             return
         break_stealth_on_attack()
         active_bombs.append({"x": target_x, "y": target_y, "explode_at": now + BOMB_DELAY_MS})
+        schedule_effect_sound(
+            skill_sounds.get(skill_name),
+            skill_name,
+            BOMB_SOUND_DELAY_MS,
+            now=now,
+        )
         particles.emit(target_x, target_y, (255, 190, 40), count=18, speed=55, lifetime=500, size=6)
         particles.ring(target_x, target_y, (255, 220, 80), radius=35, lifetime=450)
         system_message = "폭탄을 설치했습니다."
@@ -2493,6 +2531,12 @@ def activate_quick_slot(key, reinstall=False):
             "damage": SUICIDE_DAMAGE,
             "self_destruct": True,
         })
+        schedule_effect_sound(
+            skill_sounds.get(skill_name),
+            skill_name,
+            SUICIDE_SOUND_DELAY_MS,
+            now=now,
+        )
         break_stealth_on_attack()
         particles.emit(
             center_x,
@@ -3063,6 +3107,59 @@ def _queue_melee_hit_events(center_x, center_y, attack_range, damage, weapon_id,
     return player_hit_count, clone_hit_count
 
 
+def _trigger_hit_feedback(hit_x, hit_y, now, weapon_id):
+    global screen_shake, knife_hitstop_until, knife_hitstop_frame
+    global last_hit_sound_at
+    shake = KNIFE_HIT_SHAKE if weapon_id == "knife" else HIT_SHAKE
+    screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + shake)
+    if weapon_id == "knife" and now >= knife_hitstop_until:
+        knife_hitstop_until = now + KNIFE_HITSTOP_MS
+        knife_hitstop_frame = None
+    particles.emit(
+        hit_x,
+        hit_y,
+        (255, 215, 145) if weapon_id == "knife" else (255, 145, 105),
+        count=18 if weapon_id == "knife" else 8,
+        speed=120,
+        lifetime=360,
+        size=4,
+        gravity=35,
+    )
+    if weapon_id == "Revolver_golden":
+        particles.emit(
+            hit_x,
+            hit_y,
+            (255, 225, 105),
+            count=26,
+            speed=175,
+            lifetime=420,
+            size=6,
+            gravity=-16,
+        )
+        particles.ring(
+            hit_x,
+            hit_y,
+            (255, 248, 200),
+            count=22,
+            radius=48,
+            lifetime=360,
+            size=4,
+        )
+    elif weapon_id == "knife":
+        particles.ring(
+            hit_x,
+            hit_y,
+            (255, 245, 205),
+            count=14,
+            radius=28,
+            lifetime=260,
+            size=3,
+        )
+    if now - last_hit_sound_at >= HIT_SOUND_COOLDOWN_MS:
+        play_effect_sound(hit_effect_sound, "Hit.wav")
+        last_hit_sound_at = now
+
+
 def fire_knife():
     """칼과 배트로 근거리 범위 내의 적과 보물상자를 공격합니다."""
     global screen_shake, system_message, knife_attack_until
@@ -3191,6 +3288,12 @@ def fire_knife():
                 training_dummy.respawn_at = pygame.time.get_ticks() + TRAINING_DUMMY_RESPAWN_MS
             attacked_count += 1
             dummy_hit = True
+            _trigger_hit_feedback(
+                dummy_center_x,
+                dummy_center_y,
+                attack_started_at,
+                attack_weapon_id,
+            )
 
     weapon_state.consume_round()
     screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + MELEE_SHAKE)
@@ -3573,9 +3676,11 @@ def fire_golden_revolver():
         count=64, radius=145, lifetime=760, size=4,
     )
     if targets:
-        system_message = f"황금 조준 완료! 시야 내 적 {len(targets)}명에게 특수 탄환 발사."
+        system_message = (
+            f"황금 리볼버 발사: 사거리 내 적 {len(targets)}명 조준"
+        )
     else:
-        system_message = "황금 리볼버 발동: 시야 내 조준할 적이 없습니다."
+        system_message = "황금 리볼버: 사거리 내 조준 가능한 적이 없습니다."
     consume_third_weapon("Revolver_golden")
 
 
@@ -4004,7 +4109,7 @@ def handle_mouse_up(event, mouse_pos):
 
 def handle_settings_overlay_event(event):
     global running, settings_key_waiting, settings_overlay_open, settings_dragging
-    global system_message
+    global key_conflict_notice_until
     buttons = main_screen.draw_settings(
         settings, key_bindings, settings_key_waiting, overlay=True
     )
@@ -4015,11 +4120,10 @@ def handle_settings_overlay_event(event):
             if event.key == pygame.K_ESCAPE:
                 settings_key_waiting = None
             elif event.key not in RESERVED_KEYS:
-                if (
-                    event.key in key_bindings.values()
-                    and key_bindings[settings_key_waiting] != event.key
-                ):
-                    system_message = "이미 다른 기능에 지정된 키입니다."
+                if is_key_in_use(settings_key_waiting, event.key):
+                    key_conflict_notice_until = (
+                        pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
+                    )
                 else:
                     key_bindings[settings_key_waiting] = event.key
                     settings_key_waiting = None
@@ -4250,6 +4354,7 @@ def spectator_frame():
 def GameFrame(practice_mode: bool = False):
     global _mine_render_surface
     global golden_sunset_started_at
+    global knife_hitstop_until, knife_hitstop_frame
     global ScreenState, CameraPosX, CameraPosY, AimCameraPosX, AimCameraPosY, Weapon_Angle, vision_angle, Weapon_Pos, match_result, local_stun_until, zone_elapsed_ms
     global screen_shake, server_players, bullets, remote_bullets, MousePos, system_message, kill_feed
     global vision_shape_override, vision_skill_until, local_match
@@ -4272,7 +4377,14 @@ def GameFrame(practice_mode: bool = False):
     global practice_respawn_at
     global shield_token
 
-    
+    now = pygame.time.get_ticks()
+    if now < knife_hitstop_until and knife_hitstop_frame is not None:
+        display.blit(knife_hitstop_frame, (0, 0))
+        pygame.event.pump()
+        return
+    if now >= knife_hitstop_until:
+        knife_hitstop_frame = None
+
     is_practice_mode = bool(practice_mode or local_match)
     practice_mode_active = is_practice_mode
     weapon_state.set_unlimited_ammo(False)
@@ -4281,10 +4393,10 @@ def GameFrame(practice_mode: bool = False):
     )
     MousePos = pygame.mouse.get_pos()
     handle_game_events()
+    now = pygame.time.get_ticks()
     if spectator_mode.active:
         spectator_frame()
         return
-    now = pygame.time.get_ticks()
     deathmatch = selected_game_mode == GAME_MODE_DEATHMATCH and not is_practice_mode
     flagdown = selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode
     respawning_mode = deathmatch or flagdown
@@ -5039,6 +5151,35 @@ def GameFrame(practice_mode: bool = False):
                 if target is not None:
                     damage_x = target.get("posX", my_player.X) + my_player.rect.width / 2
                     damage_y = target.get("posY", my_player.Y) + my_player.rect.height / 2
+                    hit_damage = damage_event.get("damage", 0)
+                    hit_weapon_id = damage_event.get("weapon_id")
+                    if (
+                        (
+                            str(damage_event.get("attacker_id"))
+                            == str(network.player_id)
+                            or str(target_id) == str(network.player_id)
+                        )
+                        and isinstance(hit_damage, int)
+                        and not isinstance(hit_damage, bool)
+                        and hit_damage > 0
+                    ):
+                        _trigger_hit_feedback(
+                            damage_event.get("clone_x", damage_x),
+                            damage_event.get("clone_y", damage_y),
+                            now,
+                            hit_weapon_id,
+                        )
+                    if (
+                        str(damage_event.get("attacker_id"))
+                        == str(network.player_id)
+                        and hit_weapon_id == "Revolver_golden"
+                        and isinstance(hit_damage, int)
+                        and not isinstance(hit_damage, bool)
+                        and hit_damage > 0
+                    ):
+                        system_message = (
+                            f"황금 리볼버 명중! {hit_damage} 피해"
+                        )
                     damage_numbers.append({
                         "x": damage_x,
                         "y": target.get("posY", my_player.Y),
@@ -5867,6 +6008,12 @@ def GameFrame(practice_mode: bool = False):
                     else:
                         hit_part = None
                 if hit_part:
+                    _trigger_hit_feedback(
+                        training_dummy.rect.centerx,
+                        training_dummy.rect.centery,
+                        now,
+                        bullet.weapon_id,
+                    )
                     if bullet.stun_ms:
                         training_dummy.stunned_until = now + bullet.stun_ms
                     if bullet.weapon_id == "Revolver_golden":
@@ -5965,9 +6112,6 @@ def GameFrame(practice_mode: bool = False):
     # 서버 스냅샷에는 같은 발사 이벤트가 모든 플레이어 항목에 포함될 수
     # 있으므로 event_id 기준으로 한 번만 생성합니다.
     for p_info in frame_server_players.values():
-        # 부쉬에 숨은 플레이어의 발사 이벤트는 기존처럼 다른 플레이어에게 노출하지 않습니다.
-        if is_hidden_player(p_info) or p_info.get("stealth", False) or p_info.get("in_bush", False):
-            continue
         if local_player_dead:
             processed_bullet_events.update(
                 bullet_info.get("event_id")
@@ -5980,7 +6124,15 @@ def GameFrame(practice_mode: bool = False):
             if event_id in processed_bullet_events:
                 continue
             processed_bullet_events.add(event_id)
-            if bullet_info.get("owner_id") == network.player_id:
+            owner_id = bullet_info.get("owner_id")
+            if owner_id == network.player_id:
+                continue
+            owner_info = frame_server_players.get(owner_id)
+            if owner_info and (
+                is_hidden_player(owner_info)
+                or owner_info.get("stealth", False)
+                or owner_info.get("in_bush", False)
+            ):
                 continue
             weapon_id = bullet_info.get("weapon_id", DEFAULT_WEAPON_ID)
             sound_sequence = WEAPON_FIRE_SOUND_SEQUENCES.get(weapon_id)
@@ -6015,9 +6167,11 @@ def GameFrame(practice_mode: bool = False):
             )
             enemy_bullet.life_time = config.bullet_lifetime
             bullet_age_ms = max(0, int(bullet_info.get("age_ms", 0)))
-            if bullet_age_ms >= enemy_bullet.life_time:
+            bullet_age_seconds = remote_bullet_age_seconds(
+                bullet_age_ms, enemy_bullet.life_time
+            )
+            if bullet_age_seconds is None:
                 continue
-            bullet_age_seconds = bullet_age_ms / 1000
             enemy_bullet.spawn_time -= bullet_age_seconds
             enemy_bullet.flight_start_time = (
                 enemy_bullet.spawn_time + enemy_bullet.launch_hold_ms / 1000
@@ -7039,6 +7193,37 @@ def GameFrame(practice_mode: bool = False):
             )
             mark = _scale_cached(frame, mark_size)
             display.blit(mark, mark.get_rect(center=tuple(map(round, lock_screen))))
+        if str(aim_lock.get("owner_id")) == str(network.player_id):
+            marker_center = tuple(map(round, lock_screen))
+            marker_radius = max(14, round(28 * camera_zoom))
+            pygame.draw.circle(
+                display,
+                (255, 205, 76),
+                marker_center,
+                marker_radius,
+                max(2, round(3 * camera_zoom)),
+            )
+            range_text = KillFeedFont.render(
+                "사거리 내", True, (255, 234, 170)
+            )
+            range_rect = range_text.get_rect(
+                midbottom=(
+                    marker_center[0],
+                    marker_center[1] - marker_radius - 7,
+                )
+            )
+            range_panel = range_rect.inflate(12, 6)
+            pygame.draw.rect(
+                display, (30, 22, 10), range_panel, border_radius=5
+            )
+            pygame.draw.rect(
+                display,
+                (255, 190, 60),
+                range_panel,
+                1,
+                border_radius=5,
+            )
+            display.blit(range_text, range_rect)
 
     # 시야 밖에 있어도 총알은 항상 보이도록 최종 레이어에서 다시 그립니다.
     for bullet in bullets:
@@ -7613,47 +7798,70 @@ def GameFrame(practice_mode: bool = False):
     id_text = GuiFont.render(f"ID: {network.player_id}", True, (255, 255, 255))
     display.blit(id_text, (20, 20))
 
-    healing_count_text = GuiFont.render(f"x {healing_item_count}", True, (175, 255, 190))
+    healing_panel_rect = pygame.Rect(
+        SKILL_PANEL_X + SKILL_PANEL_SIZE[0] + 20,
+        SKILL_PANEL_Y,
+        180,
+        SKILL_PANEL_SIZE[1],
+    )
+    healing_count_text = GuiFont.render(
+        f"x {healing_item_count}", True, (175, 255, 190)
+    )
     healing_key_text = KillFeedFont.render(
         f"[{key_label('use_healing')}] \uc0ac\uc6a9", True, (225, 240, 225)
     )
-    text_gap = 5
-    text_block_height = healing_count_text.get_height() + text_gap + healing_key_text.get_height()
-    group_top = ScreenY - 148
+    heal_cooldown_remaining = max(
+        0,
+        HEAL_ITEM_COOLDOWN_MS
+        - (pygame.time.get_ticks() - last_healing_item_used_at),
+    )
+    healing_cooldown_label = (
+        f"쿨타임 {heal_cooldown_remaining / 1000:.1f}초"
+        if heal_cooldown_remaining > 0
+        else "사용 가능"
+    )
+    healing_cooldown_text = KillFeedFont.render(
+        healing_cooldown_label,
+        True,
+        (255, 190, 150) if heal_cooldown_remaining > 0 else (150, 255, 170),
+    )
     healing_icon = IML.HealIcon
+    healing_count_rect = healing_count_text.get_rect(
+        center=(healing_panel_rect.centerx, healing_panel_rect.top + 98)
+    )
     if healing_icon is not None:
         icon_rect = healing_icon.get_rect(
-            midleft=(30, group_top + text_block_height // 2)
+            center=(healing_panel_rect.left + 48, healing_panel_rect.top + 42)
         )
         display.blit(healing_icon, icon_rect)
-        heal_cooldown_remaining = max(
-            0,
-            HEAL_ITEM_COOLDOWN_MS
-            - (pygame.time.get_ticks() - last_healing_item_used_at),
+        healing_count_rect = healing_count_text.get_rect(
+            midleft=(icon_rect.right + 8, icon_rect.centery)
         )
         if heal_cooldown_remaining > 0:
-            cooldown_ratio = heal_cooldown_remaining / HEAL_ITEM_COOLDOWN_MS
-            overlay_height = round(icon_rect.height * cooldown_ratio)
-            cooldown_overlay = pygame.Surface(icon_rect.size, pygame.SRCALPHA)
-            pygame.draw.rect(
-                cooldown_overlay,
-                (8, 12, 10, 175),
-                (0, 0, icon_rect.width, overlay_height),
+            draw_cooldown_indicator(
+                display,
+                icon_rect,
+                heal_cooldown_remaining,
+                HEAL_ITEM_COOLDOWN_MS,
+                KillFeedFont,
+                (150, 255, 170),
+                dim=False,
             )
-            display.blit(cooldown_overlay, icon_rect.topleft)
-    else:
-        icon_rect = pygame.Rect(
-            30,
-            group_top + (text_block_height - 40) // 2,
-            40,
-            40,
-        )
-
-    text_x = icon_rect.right + 10
-    display.blit(healing_count_text, (text_x, group_top))
+    display.blit(
+        healing_count_text,
+        healing_count_rect,
+    )
+    display.blit(
+        healing_cooldown_text,
+        healing_cooldown_text.get_rect(
+            center=(healing_panel_rect.centerx, healing_panel_rect.top + 126)
+        ),
+    )
     display.blit(
         healing_key_text,
-        (text_x, group_top + healing_count_text.get_height() + text_gap),
+        healing_key_text.get_rect(
+            center=(healing_panel_rect.centerx, healing_panel_rect.top + 149)
+        ),
     )
 
     if coordinate_overlay_enabled:
@@ -7694,7 +7902,27 @@ def GameFrame(practice_mode: bool = False):
         slot.update(MousePos)  # 호버 상태 업데이트
         slot.draw(display)
 
-    draw_quick_slot_cooldowns(display, quick_slots, skill_cooldowns, GuiFont)
+    teleport_panel_rect = pygame.Rect(
+        SKILL_PANEL_X - SKILL_PANEL_SIZE[1] - 20,
+        SKILL_PANEL_Y,
+        SKILL_PANEL_SIZE[1],
+        SKILL_PANEL_SIZE[1],
+    )
+    teleport_cooldown_rect = (
+        IML.TpStatue.get_rect(center=teleport_panel_rect.center)
+        if IML.TpStatue is not None
+        else teleport_panel_rect
+    )
+    if IML.TpStatue is not None:
+        display.blit(IML.TpStatue, teleport_cooldown_rect)
+    draw_quick_slot_cooldowns(
+        display,
+        quick_slots,
+        skill_cooldowns,
+        GuiFont,
+        teleport_cooldown_rect,
+        teleport_font=KillFeedFont,
+    )
     draw_ammo_status(
         display,
         weapon_state,
@@ -7714,13 +7942,31 @@ def GameFrame(practice_mode: bool = False):
         True,
         local_team_color or (255, 230, 160),
     )
-    display.blit(player_name_text, (30, ScreenY - 78))
+    display.blit(player_name_text, (30, ScreenY - 108))
 
     # 시스템 메시지
     if system_message:
-        # [커스텀 가능] 시스템 메시지 텍스트 폰트 (GuiFont 사용)
-        message_text = GuiFont.render(system_message, True, (255, 255, 255))
-        display.blit(message_text, (30, ScreenY - 42))
+        message_text = SystemMessageFont.render(system_message, True, (245, 249, 255))
+        message_rect = message_text.get_rect(topleft=(44, ScreenY - 48))
+        message_panel = message_rect.inflate(32, 18)
+        message_panel.topleft = (30, message_panel.top)
+        pygame.draw.rect(
+            display,
+            (5, 10, 18),
+            message_panel.move(0, 3),
+            border_radius=8,
+        )
+        pygame.draw.rect(display, (15, 24, 38), message_panel, border_radius=8)
+        pygame.draw.rect(
+            display, (90, 180, 220), message_panel, 1, border_radius=8
+        )
+        pygame.draw.rect(
+            display,
+            (100, 220, 235),
+            pygame.Rect(message_panel.left, message_panel.top + 7, 3, message_panel.height - 14),
+            border_radius=2,
+        )
+        display.blit(message_text, message_rect)
     if now < flagdown_reward_notice_until and flagdown_reward_notice_image:
         notice_text = flagdown_reward_notice_image
         notice_rect = notice_text.get_rect(
@@ -7773,8 +8019,17 @@ def GameFrame(practice_mode: bool = False):
             weapon_image_getter=IML.GetWeaponImage,
         )
     if settings_overlay_open:
+        conflict_notice = (
+            "해당 키는 사용중입니다."
+            if pygame.time.get_ticks() < key_conflict_notice_until
+            else None
+        )
         main_screen.draw_settings(
-            settings, key_bindings, settings_key_waiting, overlay=True
+            settings,
+            key_bindings,
+            settings_key_waiting,
+            overlay=True,
+            notice=conflict_notice,
         )
     # ------------------ [그리기 끝] ------------------
     _draw_golden_fullscreen_effect(display, now, golden_sunset_started_at)
@@ -7812,6 +8067,12 @@ while running:
         DrawView()
     elif ScreenState == "GameOver":
         GameOverView()
+    if (
+        knife_hitstop_until > pygame.time.get_ticks()
+        and knife_hitstop_frame is None
+    ):
+        knife_hitstop_frame = display.copy()
+    play_scheduled_effect_sounds()
     pygame.display.update() 
     clock.tick(FPS)
 

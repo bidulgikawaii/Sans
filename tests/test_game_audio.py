@@ -7,12 +7,22 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import pygame
 
+from Config import (
+    BOMB_DELAY_MS,
+    BOMB_SOUND_DELAY_MS,
+    EXPLOSION_SOUND_POST_DELAY_MS,
+    SUICIDE_FUSE_MS,
+    SUICIDE_SOUND_DELAY_MS,
+)
 import GameAudio
 from GameAudio import (
     WEAPON_SOUND_FILES,
+    load_effect_sound,
     load_weapon_sounds,
     play_effect_sound,
+    play_scheduled_effect_sounds,
     play_weapon_sound,
+    schedule_effect_sound,
     spatial_sound_volume_scale,
 )
 from unittest.mock import patch
@@ -39,6 +49,12 @@ class GameAudioTests(unittest.TestCase):
             with self.subTest(sound_id=sound_id):
                 self.assertTrue(path.is_file(), filename)
                 self.assertIsNotNone(sounds[sound_id])
+
+    def test_hit_sound_asset_loads_at_reduced_volume(self):
+        sound = load_effect_sound("Hit.wav", 0.3)
+
+        self.assertIsNotNone(sound)
+        self.assertAlmostEqual(GameAudio._sound_volume_scales[id(sound)], 0.3)
 
     def test_followup_sound_queues_after_primary_sound(self):
         class FakeChannel:
@@ -95,6 +111,51 @@ class GameAudioTests(unittest.TestCase):
             play_effect_sound(sound, "bat.wav", 0.62)
 
         self.assertAlmostEqual(sound.volume, 0.7 * 0.8 * 0.62)
+
+    def test_scheduled_effect_sound_waits_until_its_deadline(self):
+        sound = object()
+        with (
+            patch.object(GameAudio, "_scheduled_effect_sounds", []),
+            patch.object(GameAudio, "play_effect_sound") as play,
+        ):
+            self.assertTrue(
+                schedule_effect_sound(sound, "bomb.wav", 150, now=1000)
+            )
+
+            self.assertEqual(play_scheduled_effect_sounds(now=1149), 0)
+            play.assert_not_called()
+            self.assertEqual(play_scheduled_effect_sounds(now=1150), 1)
+
+        play.assert_called_once_with(sound, "bomb.wav", 1.0)
+
+    def test_explosion_sounds_play_shortly_after_their_visual_fuse(self):
+        sound = object()
+        self.assertEqual(
+            BOMB_SOUND_DELAY_MS,
+            BOMB_DELAY_MS + EXPLOSION_SOUND_POST_DELAY_MS,
+        )
+        self.assertEqual(
+            SUICIDE_SOUND_DELAY_MS,
+            SUICIDE_FUSE_MS + EXPLOSION_SOUND_POST_DELAY_MS,
+        )
+
+        with (
+            patch.object(GameAudio, "_scheduled_effect_sounds", []),
+            patch.object(GameAudio, "play_effect_sound") as play,
+        ):
+            schedule_effect_sound(
+                sound, "bomb.wav", BOMB_SOUND_DELAY_MS, now=1000
+            )
+            schedule_effect_sound(
+                sound, "suicide.wav", SUICIDE_SOUND_DELAY_MS, now=1000
+            )
+
+            self.assertEqual(play_scheduled_effect_sounds(now=1249), 0)
+            self.assertEqual(play_scheduled_effect_sounds(now=1250), 1)
+            self.assertEqual(play_scheduled_effect_sounds(now=1749), 0)
+            self.assertEqual(play_scheduled_effect_sounds(now=1750), 1)
+
+        self.assertEqual(play.call_count, 2)
 
 
 if __name__ == "__main__":

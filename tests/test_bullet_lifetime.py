@@ -7,7 +7,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
 import pygame
 
-from Bullet import Bullet
+from Bullet import Bullet, remote_bullet_age_seconds
 from Config import (
     BULLET_MAX_TRAVEL_DISTANCE,
     FLAGDOWN_MAP_HEIGHT_TILES,
@@ -58,6 +58,21 @@ class BulletLifetimeTests(unittest.TestCase):
                 math.hypot(bullet.x, bullet.y),
                 BULLET_MAX_TRAVEL_DISTANCE + max_speed,
             )
+
+    def test_golden_bullet_is_visible_while_aim_lock_is_active(self):
+        display = pygame.Surface((200, 200))
+        display.fill((0, 0, 0))
+        bullet = Bullet(weapon_id="Revolver_golden")
+        bullet.launch(100, 100, 300, 100, speed=32, hold_ms=500)
+        bullet.aim_released = False
+
+        bullet.draw(display)
+
+        self.assertNotEqual(display.get_at((80, 100))[:3], (0, 0, 0))
+
+    def test_remote_bullet_age_uses_seconds_for_lifetime_checks(self):
+        self.assertAlmostEqual(remote_bullet_age_seconds(150, 0.22), 0.15)
+        self.assertIsNone(remote_bullet_age_seconds(220, 0.22))
 
 
 if __name__ == "__main__":

@@ -69,6 +69,18 @@ class ImageAnimationLoaderTests(unittest.TestCase):
         self.assertIs(loader.GetWeaponImage("shotgun"), loader.ShotGun[0])
         self.assertEqual(loader.GetSkillIcon("missing_skill").get_size(), (32, 32))
 
+    def test_weapon_preview_loader_keeps_shotgun_and_smg_source_ratios(self):
+        loader = Imageload.__new__(Imageload)
+        loader.root = Path(__file__).resolve().parents[1] / "Image"
+
+        shotgun = loader._load_weapon_preview_image("ShotGun_3.png")
+        smg = loader._load_weapon_preview_image("Gigwan.png")
+
+        self.assertAlmostEqual(shotgun.get_width() / shotgun.get_height(), 4.48, places=1)
+        self.assertAlmostEqual(smg.get_width() / smg.get_height(), 1.92, places=1)
+        self.assertLessEqual(shotgun.get_width(), 480)
+        self.assertLessEqual(smg.get_width(), 480)
+
     def test_animation_frames_are_ordered_by_numeric_suffix(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

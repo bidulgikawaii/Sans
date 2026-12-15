@@ -155,6 +155,15 @@ class Imageload:
         self.Sniper = self._load_scaled_image("Sniper.png", (192, 64))
         shotgun = self._load_scaled_image("ShotGun_3.png", (128, 64))
         self.ShotGun = [shotgun] if shotgun is not None else []
+        self.WeaponPreviewImages = {
+            "pistol": self._load_weapon_preview_image("pistol_idle_transparent.png"),
+            "rifle": self._load_weapon_preview_image("Liple.png"),
+            "smg": self._load_weapon_preview_image("Gigwan.png"),
+            "sniper": self._load_weapon_preview_image("Sniper.png"),
+            "shotgun": self._load_weapon_preview_image("ShotGun_3.png"),
+            "blackhole_generator": self._load_weapon_preview_image("black_gun.png"),
+            "plasma_cannon": self._load_weapon_preview_image("plazmaGun.png"),
+        }
 
         self.Tile = self._load_scaled_image("Tile.png", (64, 64))
         self.Player = self._load_player_frame("Player.png")
@@ -207,6 +216,31 @@ class Imageload:
         if image is None:
             return None
         return pygame.transform.smoothscale(image, size)
+
+    def _load_weapon_preview_image(self, filename):
+        """Cache a compact source-ratio preview, separate from in-game sprites."""
+        image = self._load_image_file(self.root / filename)
+        if image is None:
+            return None
+        visible_rect = image.get_bounding_rect(min_alpha=1)
+        if visible_rect.width <= 0 or visible_rect.height <= 0:
+            return None
+        visible_image = image.subsurface(visible_rect).copy()
+        max_width, max_height = 480, 240
+        scale = min(
+            1.0,
+            max_width / visible_image.get_width(),
+            max_height / visible_image.get_height(),
+        )
+        if scale < 1.0:
+            visible_image = pygame.transform.smoothscale(
+                visible_image,
+                (
+                    max(1, round(visible_image.get_width() * scale)),
+                    max(1, round(visible_image.get_height() * scale)),
+                ),
+            )
+        return visible_image
 
     def _load_kill_log(self):
         """킬로그 장식의 투명 여백을 제거해 화면에서 쓰기 좋은 크기로 준비합니다."""
@@ -417,6 +451,10 @@ class Imageload:
         if image is None:
             return self.PlasmaGun
         return image
+
+    def GetWeaponPreviewImage(self, weapon_id):
+        image = self.WeaponPreviewImages.get(weapon_id)
+        return image if image is not None else self.GetWeaponImage(weapon_id)
 
     def GetBladeFrames(self):
         return self.HBlade

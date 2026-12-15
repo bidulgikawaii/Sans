@@ -52,6 +52,8 @@ from GameRendering import (
     held_weapon_display_size,
     draw_ammo_status,
     draw_health_bar,
+    draw_animated_countdown,
+    HealthBarAnimation,
     draw_local_aim_ray,
     draw_player_hitboxes,
     draw_damage_numbers,
@@ -59,7 +61,9 @@ from GameRendering import (
     draw_quick_slot_cooldowns,
     draw_cooldown_indicator,
     draw_visibility_geometry,
-    draw_visibility_highlight,
+    draw_visibility_layers,
+    draw_map_boundary_shadows,
+    draw_hawk_eye_marker,
     draw_team_marker,
     draw_ward,
     draw_linked_clone,
@@ -85,7 +89,10 @@ from GameAudio import (
 )
 from Zone import MagneticZone
 from GameModes import get_game_mode, get_game_modes
-from CombatMechanics import spirit_linked_body_damage
+from CombatMechanics import (
+    plasma_beam_intersects_rect,
+    spirit_linked_body_damage,
+)
 from FlareSupply import (
     select_deathmatch_supply_batch,
     select_flare_supply_reward_types,
@@ -212,6 +219,7 @@ SystemMessageFont = get_game_font(26)
 BannerFont = get_game_font(54)
 EndCountdownFont = get_game_font(112)
 RuneAlertFont = get_game_font(24)
+HealingHudFont = get_game_font(16)
 _scaled_surface_cache = {}
 _flipped_surface_cache = {}
 _rotated_surface_cache = {}
@@ -336,8 +344,11 @@ def _draw_deathmatch_leaderboard(surface, scores, players, local_player_id, font
 def _draw_melee_weapon(surface, image, center, angle, zoom, weapon_id=None):
     source_size = max(image.get_width(), image.get_height())
     enlarged_melee = weapon_id in ("knife", "bat")
-    display_world_size = WEAPON_DISPLAY_WORLD_SIZE * (1.5 if enlarged_melee else 1.0)
-    max_display_scale = 0.75 if enlarged_melee else 0.55
+    melee_scale = {"bat": 1.9, "knife": 1.5}.get(weapon_id, 1.0)
+    display_world_size = WEAPON_DISPLAY_WORLD_SIZE * melee_scale
+    max_display_scale = {"bat": 0.95, "knife": 0.75}.get(
+        weapon_id, 0.55
+    )
     display_scale = min(max_display_scale, display_world_size / max(1, source_size))
     display_size = (
         max(1, round(image.get_width() * zoom * display_scale)),
@@ -548,15 +559,6 @@ HpBarFrame = pygame.transform.smoothscale(IML.HpBar, HP_FRAME_SIZE)
 # 🕹️ [Player 클래스 인스턴스 생성 - 랜덤 스폰]
 p_w = IML.Player.get_width()
 p_h = IML.Player.get_height()
-WEAPON_PREVIEW_GETTERS = (
-    ("pistol", IML.GetPistol),
-    ("sniper", IML.GetSniper),
-    ("smg", IML.GetGigwan),
-    ("shotgun", IML.GetShotGun),
-    ("rifle", IML.GetLiple),
-    ("blackhole_generator", lambda: IML.GetWeaponImage("blackhole_generator")),
-    ("plasma_cannon", lambda: IML.GetWeaponImage("plasma_cannon")),
-)
 
 def get_fixed_spawn_tiles():
     """맵 전역의 안전 지점에서 서로 멀리 떨어진 스폰 좌표를 고릅니다."""
@@ -740,6 +742,7 @@ knife_hitstop_until = 0
 knife_hitstop_frame = None
 last_hit_sound_at = -HIT_SOUND_COOLDOWN_MS
 hurt_flash_started_at = 0
+health_bar_animation = HealthBarAnimation()
 supply_drops = []
 pending_supply_spawn_requests = []
 pending_supply_collect_ids = set()
@@ -1416,6 +1419,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     mouse_fire_hold = False
     visibility_polygon_cache.clear()
     my_player.Hp = my_player.MaxHp
+    health_bar_animation.reset()
     my_player.protected_base_rects = ()
     my_player.is_dashing = False
     if not isinstance(match_spawn_index, int):
@@ -1467,10 +1471,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
 
 def MainView():
     global running, ScreenState
-    for weapon_id, get_preview_image in WEAPON_PREVIEW_GETTERS:
-        if weapon_state.weapon_id == weapon_id:
-            preview_image = get_preview_image()
-            break
+    preview_image = IML.GetWeaponPreviewImage(weapon_state.weapon_id)
     button_rects = main_screen.draw_main(weapon_state.config.name, preview_image)
 
     for event in pygame.event.get():
@@ -2301,15 +2302,15 @@ def _start_teleport_visual(x, y, now):
 def activate_quick_slot(key, reinstall=False):
     global system_message, vision_shape_override, vision_skill_until, shield_hp, shield_token, stealth_until, stealth_token, screen_shake, next_mine_request_id
     global flaregun_used
+    slot_name = _quick_slot_name_for_key(key)
+    if slot_name is None:
+        return
     if my_player.Hp <= 0:
         system_message = "부활할 때까지 스킬을 사용할 수 없습니다."
         return
-    slot_actions = {get_key(f"slot_{name.lower()}"): name for name in ("Q", "E", "T")}
-    slot_name = slot_actions.get(key)
     slot = next((slot for slot in quick_slots if slot.key_name == slot_name), None)
-    key_name = slot_name or pygame.key.name(key).upper()
     if not slot or not slot.assigned_skill:
-        system_message = f"[{key_name}] 슬롯이 비어있습니다."
+        system_message = f"[{slot_name}] 슬롯이 비어있습니다."
         return
 
     skill_name = slot.assigned_skill
@@ -2787,8 +2788,7 @@ def reload_weapon():
 
 
 def activate_skill_or_reload(key):
-    slot_actions = {get_key(f"slot_{name.lower()}"): name for name in ("Q", "E", "T")}
-    slot_name = slot_actions.get(key)
+    slot_name = _quick_slot_name_for_key(key)
     slot = next((slot for slot in quick_slots if slot.key_name == slot_name), None)
     if slot and slot.assigned_skill:
         activate_quick_slot(key)
@@ -2810,6 +2810,18 @@ def activate_skill_or_reload(key):
                 teleport_slot.assigned_skill = previous_skill
     else:
         reload_weapon()
+
+
+def _quick_slot_name_for_key(key):
+    """Return a slot label only when the key is bound to an actual skill slot."""
+    return next(
+        (
+            slot.key_name
+            for slot in quick_slots
+            if get_key(f"slot_{slot.key_name.lower()}") == key
+        ),
+        None,
+    )
 
 
 def remove_mine_or_ward_at_cursor():
@@ -2982,7 +2994,9 @@ def handle_key_event(event, _mouse_pos):
         get_key("skill_action"): lambda _key: activate_skill_or_reload(_key),
         pygame.K_x: lambda _key: remove_mine_or_ward_at_cursor(),
     }
-    key_actions.get(event.key, activate_quick_slot)(event.key)
+    key_action = key_actions.get(event.key)
+    if key_action is not None:
+        key_action(event.key)
 
 
 def leave_game_to_main():
@@ -3460,10 +3474,26 @@ def _golden_revolver_impact(x, y, remaining_ms):
     )
 
 
+def _plasma_beam_hits_any_hitbox(beam, hitboxes):
+    return any(
+        plasma_beam_intersects_rect(
+            beam["x1"],
+            beam["y1"],
+            beam["x2"],
+            beam["y2"],
+            beam["direction_x"],
+            beam["direction_y"],
+            hitbox,
+            PLASMA_BEAM_HITBOX_PADDING,
+            PLASMA_BEAM_HITBOX_START_OFFSET,
+        )
+        for hitbox in hitboxes
+    )
+
+
 def _damage_plasma_beam(beam, frame_server_players, now):
     if beam.get("visual_only"):
         return
-    beam_hitbox_padding = PLASMA_BEAM_WIDTH
     own_team = frame_server_players.get(beam["owner_id"], {}).get("team_id")
     for target_id, player_info in frame_server_players.items():
         if (
@@ -3482,11 +3512,7 @@ def _damage_plasma_beam(beam, frame_server_players, now):
             IML.Player.get_width(),
             IML.Player.get_height(),
         )
-        head = head.inflate(beam_hitbox_padding, beam_hitbox_padding)
-        body = body.inflate(beam_hitbox_padding, beam_hitbox_padding)
-        if _line_rect_intersects(beam["x1"], beam["y1"], beam["x2"], beam["y2"], head) or _line_rect_intersects(
-            beam["x1"], beam["y1"], beam["x2"], beam["y2"], body
-        ):
+        if _plasma_beam_hits_any_hitbox(beam, (head, body)):
             pending_hit_events.append({
                 "target_id": target_id,
                 "attacker_id": beam["owner_id"],
@@ -3496,14 +3522,9 @@ def _damage_plasma_beam(beam, frame_server_players, now):
             })
 
     if (practice_mode_active or debug_mode) and training_dummy is not None and training_dummy.Hp > 0:
-        head = training_dummy.head_hitbox.inflate(
-            beam_hitbox_padding, beam_hitbox_padding
-        )
-        body = training_dummy.body_hitbox.inflate(
-            beam_hitbox_padding, beam_hitbox_padding
-        )
-        if _line_rect_intersects(beam["x1"], beam["y1"], beam["x2"], beam["y2"], head) or _line_rect_intersects(
-            beam["x1"], beam["y1"], beam["x2"], beam["y2"], body
+        if _plasma_beam_hits_any_hitbox(
+            beam,
+            (training_dummy.head_hitbox, training_dummy.body_hitbox),
         ):
             previous_hp = training_dummy.Hp
             training_dummy.Hp = max(0, training_dummy.Hp - PLASMA_DAMAGE)
@@ -6490,6 +6511,7 @@ def GameFrame(practice_mode: bool = False):
         if cached_id not in active_remote_ids:
             remote_player_render_positions.pop(cached_id, None)
     hawk_vision_active = vision_skill_until > now
+    hawk_eye_markers = []
     for p_id, p_info in remote_players.items():
         other_render_x, other_render_y = smooth_player_position(
             remote_player_render_positions,
@@ -6640,14 +6662,18 @@ def GameFrame(practice_mode: bool = False):
             str(p_info.get("name", f"P{p_id}")),
             team_color or (255, 230, 160),
         )
+        other_name_rect = other_name.get_rect(
+            midbottom=(other_player_rect.centerx, other_player_rect.top)
+        )
+        if hawk_vision_active:
+            eye_center = (other_player_rect.centerx, other_player_rect.top - 6)
+            eye_rect = pygame.Rect(0, 0, 16, 10)
+            eye_rect.center = eye_center
+            other_name_rect.midbottom = (other_player_rect.centerx, eye_rect.top - 2)
+            hawk_eye_markers.append(eye_center)
         display.blit(
             other_name,
-            other_name.get_rect(
-                midbottom=(
-                    other_player_rect.centerx,
-                    other_player_rect.top,
-                )
-            ),
+            other_name_rect,
         )
 
     for clone in linked_clones:
@@ -6824,19 +6850,27 @@ def GameFrame(practice_mode: bool = False):
     map_screen_right = (TileGene.map_width * TileGene.tile_size - CameraPosX) * camera_zoom
     map_screen_bottom = (TileGene.map_height * TileGene.tile_size - CameraPosY) * camera_zoom
     if not skip_weapon_shadows:
-        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, ScreenX, max(0, map_screen_top)))
-        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, min(ScreenY, map_screen_bottom), ScreenX, max(0, ScreenY - map_screen_bottom)))
-        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (0, 0, max(0, map_screen_left), ScreenY))
-        pygame.draw.rect(dark_overlay, (0, 0, 0, 255), (min(ScreenX, map_screen_right), 0, max(0, ScreenX - map_screen_right), ScreenY))
+        draw_map_boundary_shadows(
+            dark_overlay,
+            map_screen_left,
+            map_screen_top,
+            map_screen_right,
+            map_screen_bottom,
+            ScreenX,
+            ScreenY,
+        )
 
     # 기본 시야는 무기 시야 밖에서도 밝은 원형 영역으로 유지합니다.
+    highlight_color = (135, 205, 255, 36)
     if base_vision_polygon:
-        draw_visibility_geometry(
+        draw_visibility_layers(
             dark_overlay,
+            base_overlay,
             base_vision_polygon,
             CameraPosX,
             CameraPosY,
             camera_zoom,
+            highlight_color,
         )
 
     # 픽셀 위치와 정확한 조준 방향을 사용해 그림자가 움직임을 따라가게 합니다.
@@ -6869,8 +6903,15 @@ def GameFrame(practice_mode: bool = False):
         )
     )
     if visibility_polygon:
-        # 월드 폴리곤을 현재 카메라 좌표로 변환해 어두운 레이어를 뚫습니다.
-        draw_visibility_geometry(dark_overlay, visibility_polygon, CameraPosX, CameraPosY, camera_zoom)
+        draw_visibility_layers(
+            dark_overlay,
+            base_overlay,
+            visibility_polygon,
+            CameraPosX,
+            CameraPosY,
+            camera_zoom,
+            highlight_color,
+        )
 
     for ward_x, ward_y in (() if skip_weapon_shadows else wards):
         ward_key = (
@@ -6905,26 +6946,6 @@ def GameFrame(practice_mode: bool = False):
 
     if not skip_weapon_shadows:
         display.blit(dark_overlay, (0, 0))
-    base_overlay.fill((0, 0, 0, 0))
-    highlight_color = (135, 205, 255, 36)
-    if base_vision_polygon:
-        draw_visibility_highlight(
-            base_overlay,
-            base_vision_polygon,
-            CameraPosX,
-            CameraPosY,
-            camera_zoom,
-            highlight_color,
-        )
-    if visibility_polygon:
-        draw_visibility_highlight(
-            base_overlay,
-            visibility_polygon,
-            CameraPosX,
-            CameraPosY,
-            camera_zoom,
-            highlight_color,
-        )
     if base_screen_rect is not None:
         base_color = FLAGDOWN_TEAM_COLORS.get(own_team, (135, 205, 255))
         pygame.draw.rect(
@@ -6958,6 +6979,18 @@ def GameFrame(practice_mode: bool = False):
             max(1, round(3 * camera_zoom)),
         )
     display.blit(base_overlay, (0, 0))
+    if hawk_vision_active:
+        for eye_center in hawk_eye_markers:
+            draw_hawk_eye_marker(display, eye_center)
+        if my_player.Hp > 0:
+            local_eye_center = (
+                player_center_screen_x + local_stun_offset_x,
+                player_center_screen_y
+                - IML.Player.get_height() * camera_zoom / 2
+                + local_stun_offset_y
+                - 6,
+            )
+            draw_hawk_eye_marker(display, local_eye_center)
     if flagdown:
         for player_id, player_info in server_players.items():
             if (
@@ -7541,6 +7574,7 @@ def GameFrame(practice_mode: bool = False):
                 if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode
                 else None
             ),
+            reveal_players=hawk_vision_active,
         )
     kill_feed = [
         event for event in kill_feed
@@ -7708,15 +7742,21 @@ def GameFrame(practice_mode: bool = False):
         countdown_color = (
             (255, 225, 165) if seconds_left <= 3 else (255, 185, 175)
         )
-        countdown_text = EndCountdownFont.render(
-            str(seconds_left), True, countdown_color
+        countdown_progress = max(
+            0.0,
+            min(
+                1.0,
+                (seconds_left * 1000 - end_countdown_remaining_ms) / 1000,
+            ),
         )
-        countdown_rect = countdown_text.get_rect(
-            center=(ScreenX // 2, ScreenY // 2)
+        draw_animated_countdown(
+            display,
+            str(seconds_left),
+            EndCountdownFont,
+            countdown_color,
+            (ScreenX // 2, ScreenY // 2),
+            countdown_progress,
         )
-        shadow = EndCountdownFont.render(str(seconds_left), True, (30, 20, 24))
-        display.blit(shadow, countdown_rect.move(4, 5))
-        display.blit(countdown_text, countdown_rect)
 
     unique_message = ""
     if unique_warning is not None:
@@ -7747,6 +7787,7 @@ def GameFrame(practice_mode: bool = False):
         display.blit(unique_banner, unique_banner_rect)
     ui_x = 30
     ui_y = 80  
+    displayed_hp, hp_damage_flash = health_bar_animation.update(my_player.Hp, now)
     draw_health_bar(
         display,
         ui_x,
@@ -7756,6 +7797,8 @@ def GameFrame(practice_mode: bool = False):
         HpBarFrame,
         HP_FRAME_SIZE,
         (HEALTH_GREEN_THRESHOLD, HEALTH_YELLOW_THRESHOLD),
+        display_value=displayed_hp,
+        flash=hp_damage_flash,
     )
     own_player_stats = server_players.get(
         network.player_id,
@@ -7800,14 +7843,14 @@ def GameFrame(practice_mode: bool = False):
 
     healing_panel_rect = pygame.Rect(
         SKILL_PANEL_X + SKILL_PANEL_SIZE[0] + 20,
-        SKILL_PANEL_Y,
-        180,
+        SKILL_PANEL_Y + 36,
+        240,
         SKILL_PANEL_SIZE[1],
     )
-    healing_count_text = GuiFont.render(
+    healing_count_text = HealingHudFont.render(
         f"x {healing_item_count}", True, (175, 255, 190)
     )
-    healing_key_text = KillFeedFont.render(
+    healing_key_text = HealingHudFont.render(
         f"[{key_label('use_healing')}] \uc0ac\uc6a9", True, (225, 240, 225)
     )
     heal_cooldown_remaining = max(
@@ -7820,23 +7863,22 @@ def GameFrame(practice_mode: bool = False):
         if heal_cooldown_remaining > 0
         else "사용 가능"
     )
-    healing_cooldown_text = KillFeedFont.render(
+    healing_cooldown_text = HealingHudFont.render(
         healing_cooldown_label,
         True,
         (255, 190, 150) if heal_cooldown_remaining > 0 else (150, 255, 170),
     )
     healing_icon = IML.HealIcon
-    healing_count_rect = healing_count_text.get_rect(
-        center=(healing_panel_rect.centerx, healing_panel_rect.top + 98)
+    icon_rect = pygame.Rect(0, 0, 72, 72)
+    icon_rect.center = (
+        healing_panel_rect.left + 48,
+        healing_panel_rect.top + 42,
     )
     if healing_icon is not None:
         icon_rect = healing_icon.get_rect(
-            center=(healing_panel_rect.left + 48, healing_panel_rect.top + 42)
+            center=icon_rect.center
         )
         display.blit(healing_icon, icon_rect)
-        healing_count_rect = healing_count_text.get_rect(
-            midleft=(icon_rect.right + 8, icon_rect.centery)
-        )
         if heal_cooldown_remaining > 0:
             draw_cooldown_indicator(
                 display,
@@ -7847,22 +7889,21 @@ def GameFrame(practice_mode: bool = False):
                 (150, 255, 170),
                 dim=False,
             )
-    display.blit(
+    healing_text_x = icon_rect.right + 10
+    healing_text_rows = (
         healing_count_text,
-        healing_count_rect,
-    )
-    display.blit(
         healing_cooldown_text,
-        healing_cooldown_text.get_rect(
-            center=(healing_panel_rect.centerx, healing_panel_rect.top + 126)
-        ),
-    )
-    display.blit(
         healing_key_text,
-        healing_key_text.get_rect(
-            center=(healing_panel_rect.centerx, healing_panel_rect.top + 149)
-        ),
     )
+    healing_line_spacing = 24
+    for row_index, healing_text in enumerate(healing_text_rows):
+        healing_text_rect = healing_text.get_rect(
+            midleft=(
+                healing_text_x,
+                icon_rect.centery + (row_index - 1) * healing_line_spacing,
+            )
+        )
+        display.blit(healing_text, healing_text_rect)
 
     if coordinate_overlay_enabled:
         player_world_x, player_world_y = get_player_world_center(
@@ -7904,7 +7945,7 @@ def GameFrame(practice_mode: bool = False):
 
     teleport_panel_rect = pygame.Rect(
         SKILL_PANEL_X - SKILL_PANEL_SIZE[1] - 20,
-        SKILL_PANEL_Y,
+        SKILL_PANEL_Y - 16,
         SKILL_PANEL_SIZE[1],
         SKILL_PANEL_SIZE[1],
     )
@@ -7915,6 +7956,21 @@ def GameFrame(practice_mode: bool = False):
     )
     if IML.TpStatue is not None:
         display.blit(IML.TpStatue, teleport_cooldown_rect)
+    teleport_hint = HealingHudFont.render(
+        f"{key_label('skill_action')}키로 사용",
+        True,
+        (225, 240, 225),
+    )
+    teleport_hint_rect = teleport_hint.get_rect(
+        midtop=(teleport_panel_rect.centerx, teleport_panel_rect.bottom + 3)
+    )
+    teleport_hint_shadow = HealingHudFont.render(
+        f"{key_label('skill_action')}키로 사용",
+        True,
+        (20, 24, 28),
+    )
+    display.blit(teleport_hint_shadow, teleport_hint_rect.move(2, 2))
+    display.blit(teleport_hint, teleport_hint_rect)
     draw_quick_slot_cooldowns(
         display,
         quick_slots,

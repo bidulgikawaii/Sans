@@ -63,7 +63,25 @@ class MainScreenRenderer:
             cache_key = id(weapon_image)
             preview = self._weapon_previews.get(cache_key)
             if preview is None:
-                preview = pygame.transform.smoothscale(weapon_image, (240, 120))
+                max_width, max_height = 240, 120
+                scale = min(
+                    max_width / weapon_image.get_width(),
+                    max_height / weapon_image.get_height(),
+                )
+                preview_size = (
+                    max(1, round(weapon_image.get_width() * scale)),
+                    max(1, round(weapon_image.get_height() * scale)),
+                )
+                fitted_image = pygame.transform.smoothscale(
+                    weapon_image, preview_size
+                )
+                preview = pygame.Surface(
+                    (max_width, max_height), pygame.SRCALPHA
+                )
+                preview.blit(
+                    fitted_image,
+                    fitted_image.get_rect(center=preview.get_rect().center),
+                )
                 self._weapon_previews[cache_key] = preview
             preview_rect = preview.get_rect(center=(270, 680))
             pygame.draw.rect(self.surface, (20, 28, 46), preview_rect.inflate(34, 24), border_radius=10)

@@ -1,6 +1,26 @@
 from Config import SPIRIT_TRIAL_LINKED_DAMAGE_RATIO
 
 
+def plasma_beam_intersects_rect(
+    x1,
+    y1,
+    x2,
+    y2,
+    direction_x,
+    direction_y,
+    rect,
+    padding,
+    start_offset,
+):
+    """Test a narrow beam segment, excluding the area just behind its source."""
+    hitbox = rect.inflate(padding * 2, padding * 2)
+    start = (
+        x1 + direction_x * start_offset,
+        y1 + direction_y * start_offset,
+    )
+    return bool(hitbox.clipline(start, (x2, y2))) or hitbox.collidepoint(start)
+
+
 def apply_shield_activation(
     current_token,
     current_shield_hp,

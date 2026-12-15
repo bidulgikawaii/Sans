@@ -19,7 +19,12 @@ _damage_text_surfaces = {}
 _skill_range_surfaces = {}
 _HEALTH_FRAME_COLOR = pygame.Color("gray20")
 _HEALTH_COLORS = (pygame.Color("green"), pygame.Color("yellow"), pygame.Color("red"))
+HEALTH_DAMAGE_ANIMATION_MS = 360
+HEALTH_DAMAGE_FLASH_MS = 110
 WEAPON_DISPLAY_WORLD_SIZE = 54
+BLACK_HOLE_WEAPON_DISPLAY_WORLD_SIZE = 72
+SMG_WEAPON_DISPLAY_WORLD_SIZE = 68
+SNIPER_WEAPON_DISPLAY_WORLD_SIZE = 72
 GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE = 66
 PLASMA_WEAPON_DISPLAY_SIZE = 128
 
@@ -63,11 +68,12 @@ def draw_sound_range_mesh(surface, center, zoom):
 def held_weapon_display_size(weapon_id, zoom):
     if weapon_id == "plasma_cannon":
         return PLASMA_WEAPON_DISPLAY_SIZE
-    world_size = (
-        GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE
-        if weapon_id == "Revolver_golden"
-        else WEAPON_DISPLAY_WORLD_SIZE
-    )
+    world_size = {
+        "Revolver_golden": GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE,
+        "blackhole_generator": BLACK_HOLE_WEAPON_DISPLAY_WORLD_SIZE,
+        "smg": SMG_WEAPON_DISPLAY_WORLD_SIZE,
+        "sniper": SNIPER_WEAPON_DISPLAY_WORLD_SIZE,
+    }.get(weapon_id, WEAPON_DISPLAY_WORLD_SIZE)
     return zoom * world_size
 
 
@@ -264,10 +270,7 @@ def draw_visibility_geometry(surface, geometry, camera_x, camera_y, zoom):
         return
     polygons = geometry.geoms if geometry.geom_type == "MultiPolygon" else (geometry,)
     for polygon in polygons:
-        points = [
-            (round((world_x - camera_x) * zoom), round((world_y - camera_y) * zoom))
-            for world_x, world_y in polygon.exterior.coords
-        ]
+        points = _visibility_polygon_points(polygon, camera_x, camera_y, zoom)
         if len(points) >= 3:
             pygame.draw.polygon(surface, (0, 0, 0, 0), points)
 
@@ -277,12 +280,61 @@ def draw_visibility_highlight(surface, geometry, camera_x, camera_y, zoom, color
         return
     polygons = geometry.geoms if geometry.geom_type == "MultiPolygon" else (geometry,)
     for polygon in polygons:
-        points = [
-            (round((world_x - camera_x) * zoom), round((world_y - camera_y) * zoom))
-            for world_x, world_y in polygon.exterior.coords
-        ]
+        points = _visibility_polygon_points(polygon, camera_x, camera_y, zoom)
         if len(points) >= 3:
             pygame.draw.polygon(surface, color, points)
+
+
+def draw_visibility_layers(
+    shadow_surface,
+    highlight_surface,
+    geometry,
+    camera_x,
+    camera_y,
+    zoom,
+    highlight_color,
+):
+    """Convert each visibility polygon once for both shadow and highlight layers."""
+    if geometry.is_empty:
+        return
+    polygons = geometry.geoms if geometry.geom_type == "MultiPolygon" else (geometry,)
+    for polygon in polygons:
+        points = _visibility_polygon_points(polygon, camera_x, camera_y, zoom)
+        if len(points) < 3:
+            continue
+        pygame.draw.polygon(shadow_surface, (0, 0, 0, 0), points)
+        pygame.draw.polygon(highlight_surface, highlight_color, points)
+
+
+def _visibility_polygon_points(polygon, camera_x, camera_y, zoom):
+    return [
+        (round((world_x - camera_x) * zoom), round((world_y - camera_y) * zoom))
+        for world_x, world_y in polygon.exterior.coords
+    ]
+
+
+def draw_map_boundary_shadows(
+    surface, map_left, map_top, map_right, map_bottom, screen_width, screen_height
+):
+    """Darken only the portions of the screen that lie outside the map."""
+    boundary_rects = (
+        (0, 0, screen_width, max(0, map_top)),
+        (
+            0,
+            min(screen_height, map_bottom),
+            screen_width,
+            max(0, screen_height - map_bottom),
+        ),
+        (0, 0, max(0, map_left), screen_height),
+        (
+            min(screen_width, map_right),
+            0,
+            max(0, screen_width - map_right),
+            screen_height,
+        ),
+    )
+    for rect in boundary_rects:
+        pygame.draw.rect(surface, (0, 0, 0, 255), rect)
 
 
 def draw_team_marker(surface, center_x, feet_y, zoom, color):
@@ -293,6 +345,18 @@ def draw_team_marker(surface, center_x, feet_y, zoom, color):
     pygame.draw.ellipse(surface, (12, 18, 28), rect.inflate(4, 4))
     pygame.draw.ellipse(surface, color, rect)
     pygame.draw.ellipse(surface, (235, 250, 255), rect, max(1, round(2 * zoom)))
+
+
+def draw_hawk_eye_marker(surface, center, size=(16, 10)):
+    eye_rect = pygame.Rect(0, 0, *size)
+    eye_rect.center = (round(center[0]), round(center[1]))
+    pygame.draw.ellipse(surface, (225, 248, 255), eye_rect)
+    pygame.draw.ellipse(surface, (55, 175, 225), eye_rect, 1)
+    pupil_radius = max(1, round(size[0] * 0.19))
+    pygame.draw.circle(surface, (35, 100, 155), eye_rect.center, pupil_radius)
+    pygame.draw.circle(
+        surface, (255, 255, 255), eye_rect.center, max(1, pupil_radius // 3)
+    )
 
 
 def linked_clone_opacity(age_ms, now):
@@ -408,7 +472,103 @@ def draw_teleport_anchor(surface, anchor_x, anchor_y, camera_x, camera_y, zoom, 
     pygame.draw.circle(surface, (220, 255, 220), center, max(3, round(6 * zoom)), 2)
 
 
-def draw_health_bar(surface, x, y, current_value, max_value, frame, frame_size, thresholds):
+def draw_animated_countdown(surface, text, font, color, center, progress):
+    progress = max(0.0, min(1.0, progress))
+    scale = 1 + 0.8 * (1 - progress) ** 3
+    alpha = round(255 * (0.55 + 0.45 * progress))
+    base_text = font.render(text, True, color)
+    text_size = (
+        max(1, round(base_text.get_width() * scale)),
+        max(1, round(base_text.get_height() * scale)),
+    )
+    countdown_text = pygame.transform.smoothscale(base_text, text_size)
+    countdown_text.set_alpha(alpha)
+    countdown_rect = countdown_text.get_rect(center=center)
+
+    shadow = font.render(text, True, (30, 20, 24))
+    shadow = pygame.transform.smoothscale(shadow, text_size)
+    shadow.set_alpha(alpha)
+    shadow_offset = max(2, round(4 * scale))
+    surface.blit(shadow, countdown_rect.move(shadow_offset, shadow_offset))
+    surface.blit(countdown_text, countdown_rect)
+    return countdown_rect
+
+
+class HealthBarAnimation:
+    def __init__(
+        self,
+        animation_duration_ms=HEALTH_DAMAGE_ANIMATION_MS,
+        flash_duration_ms=HEALTH_DAMAGE_FLASH_MS,
+    ):
+        self.animation_duration_ms = animation_duration_ms
+        self.flash_duration_ms = flash_duration_ms
+        self.reset()
+
+    def reset(self):
+        self.target_value = None
+        self.displayed_value = None
+        self.transition_start_value = None
+        self.transition_started_at = None
+        self.flash_started_at = None
+
+    def _interpolated_value(self, now):
+        if self.transition_started_at is None:
+            return self.displayed_value
+
+        progress = (now - self.transition_started_at) / max(
+            1, self.animation_duration_ms
+        )
+        if progress >= 1:
+            self.transition_started_at = None
+            self.transition_start_value = None
+            return self.target_value
+
+        progress = max(0.0, progress)
+        eased_progress = 1 - (1 - progress) ** 2
+        return self.transition_start_value + (
+            self.target_value - self.transition_start_value
+        ) * eased_progress
+
+    def update(self, current_value, now):
+        target_value = max(0, current_value)
+        if self.target_value is None:
+            self.target_value = target_value
+            self.displayed_value = target_value
+            return self.displayed_value, False
+
+        current_display_value = self._interpolated_value(now)
+        self.displayed_value = current_display_value
+        if target_value < self.target_value:
+            self.transition_start_value = current_display_value
+            self.transition_started_at = now + self.flash_duration_ms
+            self.flash_started_at = now
+        elif target_value > self.target_value:
+            self.transition_start_value = None
+            self.transition_started_at = None
+            self.flash_started_at = None
+            self.displayed_value = target_value
+
+        self.target_value = target_value
+        self.displayed_value = self._interpolated_value(now)
+        flash_active = (
+            self.flash_started_at is not None
+            and 0 <= now - self.flash_started_at < self.flash_duration_ms
+        )
+        return self.displayed_value, flash_active
+
+
+def draw_health_bar(
+    surface,
+    x,
+    y,
+    current_value,
+    max_value,
+    frame,
+    frame_size,
+    thresholds,
+    display_value=None,
+    flash=False,
+):
     frame_width, frame_height = frame_size
     inner_x = int(frame_width * 0.11)
     inner_y = int(frame_height * 0.34)
@@ -424,7 +584,14 @@ def draw_health_bar(surface, x, y, current_value, max_value, frame, frame_size, 
         health_color = _HEALTH_COLORS[1]
     else:
         health_color = _HEALTH_COLORS[2]
-    fill_width = int(inner_rect.width * health_ratio)
+    if flash:
+        health_color = pygame.Color("white")
+    display_ratio = (
+        health_ratio
+        if display_value is None
+        else max(0.0, min(1.0, display_value / max(1, max_value)))
+    )
+    fill_width = int(inner_rect.width * display_ratio)
     if fill_width > 0:
         pygame.draw.rect(
             surface,

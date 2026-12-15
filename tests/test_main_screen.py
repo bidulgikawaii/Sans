@@ -103,6 +103,26 @@ class MainScreenTests(unittest.TestCase):
 
         self.assertEqual(controls["maps"], {})
 
+    def test_main_weapon_preview_preserves_image_aspect_ratio(self):
+        surface = pygame.Surface((1280, 720))
+        weapon_image = pygame.Surface((600, 120))
+        renderer = MainScreenRenderer(
+            surface,
+            {
+                "TitleText": pygame.Surface((300, 80)),
+                "MainProfile": pygame.Surface((200, 60)),
+            },
+            get_game_font(30),
+            surface.get_size(),
+        )
+
+        renderer.draw_main("기관단총", weapon_image)
+        preview = renderer._weapon_previews[id(weapon_image)]
+        fitted_rect = preview.get_bounding_rect()
+
+        self.assertEqual(preview.get_size(), (240, 120))
+        self.assertAlmostEqual(fitted_rect.width / fitted_rect.height, 5.0, places=1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,8 +1,11 @@
 import unittest
 
+import pygame
+
 from CombatMechanics import (
     apply_shield_activation,
     is_suicide_hit,
+    plasma_beam_intersects_rect,
     resolve_hit_weapon_id,
     spirit_linked_body_damage,
 )
@@ -57,6 +60,22 @@ class ShieldActivationTests(unittest.TestCase):
                 "knife", None, "rifle", weapon_configs, "pistol"
             ),
             "knife",
+        )
+
+
+class PlasmaBeamCollisionTests(unittest.TestCase):
+    def test_hitbox_starts_forward_and_does_not_hit_behind_source(self):
+        beam = (100, 100, 300, 100, 1, 0)
+
+        self.assertFalse(
+            plasma_beam_intersects_rect(
+                *beam, pygame.Rect(88, 92, 20, 16), padding=12, start_offset=24
+            )
+        )
+        self.assertTrue(
+            plasma_beam_intersects_rect(
+                *beam, pygame.Rect(145, 92, 20, 16), padding=12, start_offset=24
+            )
         )
 
 

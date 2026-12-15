@@ -3,6 +3,7 @@ import math
 import pygame
 from FontAssets import get_game_font
 from FlagdownBases import flagdown_base_bounds
+from GameRendering import draw_hawk_eye_marker
 
 
 class MiniMap:
@@ -86,6 +87,7 @@ class MiniMap:
         supply_drops=None,
         unique_supply_seconds=None,
         flagdown_team_id=None,
+        reveal_players=False,
     ):
         if self._map_surface is None or self._map_signature != self._get_map_signature():
             self._build_map_surface()
@@ -163,6 +165,28 @@ class MiniMap:
         local_marker = self._world_to_map(*local_position)
         pygame.draw.circle(marker_surface, (90, 210, 255), local_marker, 5)
         pygame.draw.circle(marker_surface, (220, 250, 255), local_marker, 7, 2)
+
+        if reveal_players:
+            for player_id, player_info in (players or {}).items():
+                if (
+                    local_player_id is not None
+                    and str(player_id) == str(local_player_id)
+                ) or player_info.get("hidden", False) or player_info.get(
+                    "stealth", False
+                ) or player_info.get("hp", 1) <= 0:
+                    continue
+                player_position = (
+                    player_info.get("posX", 0) + self.tile_generator.tile_size / 2,
+                    player_info.get("posY", 0) + self.tile_generator.tile_size / 2,
+                )
+                player_marker = self._world_to_map(*player_position)
+                pygame.draw.circle(
+                    marker_surface, (255, 210, 100), player_marker, 4
+                )
+                pygame.draw.circle(
+                    marker_surface, (255, 245, 190), player_marker, 5, 1
+                )
+                draw_hawk_eye_marker(marker_surface, player_marker, size=(10, 7))
 
         # 룬 경보 위치와 가까운 상대만 경보를 밟은 플레이어로 표시합니다.
         alert_positions = [(alert_x, alert_y) for alert_x, alert_y, _remaining_ms in rune_alerts or ()]

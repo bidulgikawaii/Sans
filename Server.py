@@ -80,6 +80,13 @@ from FlagdownRewards import (
     acknowledge_flagdown_skill_rewards,
     update_flagdown_skill_rewards,
 )
+from FlagdownRounds import (
+    begin_next_flagdown_pick,
+    carry_forward_used_flagdown_skills,
+    new_flagdown_series,
+    resolve_flagdown_round,
+    start_next_flagdown_round,
+)
 from MineAuthority import (
     advance_mines,
     register_mine_placements,
@@ -141,6 +148,7 @@ def new_match_events():
         "mine_blast_events": [],
         "flagdown_progress": {0: 0.0, 1: 0.0},
         "flagdown_updated_at": None,
+        "flagdown_series": None,
     }
 
 
@@ -185,6 +193,55 @@ magnetic_zone = MagneticZone(MAP_WIDTH_TILES, MAP_HEIGHT_TILES, 32)
 
 def reset_match_events(mode):
     match_events[mode] = new_match_events()
+
+
+def reset_flagdown_round(events, series, now):
+    events["flagdown_progress"] = {0: 0.0, 1: 0.0}
+    events["flagdown_updated_at"] = now
+    for collection_name in (
+        "mines",
+        "mine_blast_events",
+        "bullet_events",
+        "linked_clones",
+        "weapon_effect_events",
+        "spectator_skill_events",
+        "damage_events",
+        "kill_events",
+    ):
+        events[collection_name].clear()
+    for mapping_name in (
+        "mine_hit_authorizations",
+        "verified_bullet_events",
+        "client_bullet_tokens",
+        "supply_drops",
+    ):
+        events[mapping_name].clear()
+
+    for player_id in lobby.match_player_ids[GAME_MODE_FLAGDOWN]:
+        player = players.get(player_id)
+        if player is None:
+            continue
+        spawn_tile = lobby.team_spawn_tile(player_id)
+        if (
+            isinstance(spawn_tile, (list, tuple))
+            and len(spawn_tile) == 2
+        ):
+            spawn_x, spawn_y = spawn_tile
+            player["posX"] = spawn_x * 32
+            player["posY"] = spawn_y * 32
+        player["hp"] = PLAYER_MAX_HP
+        player["magazine_ammo"] = WEAPONS[player["weapon_id"]].magazine_size
+        player["shield_hp"] = 0
+        player["shield_active"] = False
+        player["stunned_until"] = 0.0
+        player["stealth_until"] = 0.0
+        player["deathmatch_respawn_at"] = None
+        player["bullets"] = []
+        player["wards"] = []
+        player["is_moving"] = False
+        player["position_rejected"] = True
+
+    return start_next_flagdown_round(series, now)
 
 
 def update_player_count(delta):
@@ -391,6 +448,78 @@ def handle_client(conn, player_id):
                         snapshot = lobby.status(player_id)
                     else:
                         events = match_events[mode]
+                        flagdown_series = None
+                        if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
+                            if events.get("flagdown_series") is None:
+                                events["flagdown_series"] = new_flagdown_series(
+                                    lobby.started_at[mode] or time.monotonic(),
+                                    lobby.match_player_ids[mode],
+                                )
+                            flagdown_series = events["flagdown_series"]
+                            active_ids = (
+                                set(lobby.match_player_ids[mode])
+                                & lobby.active_player_ids(mode)
+                                & players.keys()
+                            )
+                            if (
+                                flagdown_series["phase"] == "result"
+                                and client_data.get("flagdown_continue") is True
+                            ):
+                                flagdown_series["result_ready_players"].add(player_id)
+                                if active_ids.issubset(
+                                    flagdown_series["result_ready_players"]
+                                ):
+                                    begin_next_flagdown_pick(flagdown_series)
+                            if flagdown_series["phase"] == "pick":
+                                raw_loadout = client_data.get("skill_loadout")
+                                if isinstance(raw_loadout, dict):
+                                    accepted_loadout = {}
+                                    for slot_name in ("Q", "E", "T"):
+                                        skill_name = raw_loadout.get(slot_name)
+                                        if (
+                                            skill_name in FLAGDOWN_SKILL_NAMES
+                                            and skill_name not in flagdown_series[
+                                                "banned_skills"
+                                            ].get(player_id, set())
+                                            and skill_name not in accepted_loadout.values()
+                                        ):
+                                            accepted_loadout[slot_name] = skill_name
+                                    flagdown_series["skill_loadouts"][player_id] = (
+                                        accepted_loadout
+                                    )
+                                if client_data.get("flagdown_pick_ready") is True:
+                                    loadout = flagdown_series["skill_loadouts"].get(
+                                        player_id, {}
+                                    )
+                                    available_count = len(
+                                        set(FLAGDOWN_SKILL_NAMES)
+                                        - flagdown_series["banned_skills"].get(
+                                            player_id, set()
+                                        )
+                                    )
+                                    if len(loadout) >= min(3, available_count):
+                                        flagdown_series[
+                                            "pick_ready_players"
+                                        ].add(player_id)
+                                    else:
+                                        flagdown_series[
+                                            "pick_ready_players"
+                                        ].discard(player_id)
+                                else:
+                                    flagdown_series[
+                                        "pick_ready_players"
+                                    ].discard(player_id)
+                                if (
+                                    active_ids
+                                    and active_ids.issubset(
+                                        flagdown_series["pick_ready_players"]
+                                    )
+                                ):
+                                    reset_flagdown_round(
+                                        events,
+                                        flagdown_series,
+                                        time.monotonic(),
+                                    )
                         visible_ids = lobby.visible_player_ids(player_id)
                         snapshot = copy.deepcopy({
                             visible_id: players[visible_id]
@@ -474,6 +603,61 @@ def handle_client(conn, player_id):
                             player["team_id"] = lobby.team_for(snapshot_player_id)
                             player["team_spawn_index"] = lobby.team_spawn_index(snapshot_player_id)
                             player["flagdown_progress"] = dict(events["flagdown_progress"])
+                            if flagdown_series is not None:
+                                round_elapsed_ms = (
+                                    max(
+                                        0,
+                                        round(
+                                            (snapshot_now - flagdown_series["round_started_at"])
+                                            * 1000
+                                        ),
+                                    )
+                                    if flagdown_series["phase"] == "active"
+                                    else 0
+                                )
+                                player["flagdown_round_number"] = flagdown_series[
+                                    "round_number"
+                                ]
+                                player["flagdown_phase"] = flagdown_series["phase"]
+                                player["flagdown_remaining_ms"] = max(
+                                    0,
+                                    flagdown_series["round_duration_ms"]
+                                    - round_elapsed_ms,
+                                )
+                                player["flagdown_round_wins"] = dict(
+                                    flagdown_series["round_wins"]
+                                )
+                                player["flagdown_round_result"] = dict(
+                                    flagdown_series.get("round_result", {})
+                                )
+                                player["flagdown_round_used_skills"] = sorted(
+                                    flagdown_series["used_skills"].get(
+                                        snapshot_player_id, set()
+                                    )
+                                )
+                                player["flagdown_banned_skills"] = sorted(
+                                    flagdown_series["banned_skills"].get(
+                                        snapshot_player_id, set()
+                                    )
+                                )
+                                player["skill_loadout"] = dict(
+                                    flagdown_series["skill_loadouts"].get(
+                                        snapshot_player_id, {}
+                                    )
+                                )
+                                player["flagdown_skill_loadouts"] = {
+                                    str(loadout_player_id): dict(loadout)
+                                    for loadout_player_id, loadout in flagdown_series[
+                                        "skill_loadouts"
+                                    ].items()
+                                }
+                                player["flagdown_pick_ready_count"] = len(
+                                    flagdown_series["pick_ready_players"]
+                                )
+                                player["flagdown_pick_player_count"] = len(active_ids)
+                                player["flagdown_result_ready_count"] = len(
+                                    flagdown_series["result_ready_players"]
+                                )
                             player["active_mines"] = serialize_mines(
                                 events, time.monotonic()
                             )
@@ -496,6 +680,15 @@ def handle_client(conn, player_id):
                             player["hidden"] = player.get("hp", 0) <= 0
                             player["weather"] = lobby_state.get("weather")
                 conn.sendall(pickle.dumps(snapshot))
+                if mode is not None and completed_match_winner_ids.get(mode) is not None:
+                    with player_lock:
+                        pending_ids = result_pending_player_ids.get(mode, set())
+                        pending_ids.discard(player_id)
+                        if not pending_ids:
+                            lobby.finish_match(mode)
+                            completed_match_winner_ids.pop(mode, None)
+                            result_pending_player_ids.pop(mode, None)
+                            reset_match_events(mode)
                 continue
 
             if client_data.get("type") == "lobby_join":
@@ -727,6 +920,33 @@ def handle_client(conn, player_id):
                     ))
                     continue
                 events = match_events[mode]
+                if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
+                    if events.get("flagdown_series") is None:
+                        events["flagdown_series"] = new_flagdown_series(
+                            lobby.started_at[mode] or time.monotonic(),
+                            lobby.match_player_ids[mode],
+                        )
+                    flagdown_series = events["flagdown_series"]
+                else:
+                    flagdown_series = None
+                if (
+                    flagdown_series is not None
+                    and flagdown_series.get("phase") != "active"
+                ):
+                    for request_field in (
+                        "bullets",
+                        "hit_events",
+                        "mine_placement_requests",
+                        "mine_removal_requests",
+                        "supply_spawn_requests",
+                        "supply_collect_ids",
+                        "spectator_skill_events",
+                        "flagdown_used_skills",
+                        "weapon_effect_requests",
+                        "destroyed_treasures",
+                        "destroyed_furniture",
+                    ):
+                        client_data[request_field] = []
 
             with player_lock:
                 now_monotonic = time.monotonic()
@@ -1144,24 +1364,17 @@ def handle_client(conn, player_id):
 
             lobby_state = lobby.status(player_id)
             if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
-                reported_skills = client_data.get("owned_skills", [])
-                if not isinstance(reported_skills, list):
-                    reported_skills = []
-                owned_skills = {
-                    skill for skill in reported_skills
-                    if isinstance(skill, str) and skill in FLAGDOWN_SKILL_NAMES
-                }
-                with player_lock:
-                    acknowledge_flagdown_skill_rewards(
-                        players[player_id],
-                        client_data.get("flagdown_skill_reward_ack"),
-                    )
-                    update_flagdown_skill_rewards(
-                        players[player_id],
-                        lobby_state.get("elapsed_ms", 0),
-                        owned_skills,
-                        FLAGDOWN_SKILL_NAMES,
-                    )
+                raw_loadout = client_data.get("skill_loadout", {})
+                if isinstance(raw_loadout, dict):
+                    flagdown_series["skill_loadouts"][player_id] = {
+                        slot: skill
+                        for slot, skill in raw_loadout.items()
+                        if slot in ("Q", "E", "T")
+                        and skill in FLAGDOWN_SKILL_NAMES
+                        and skill not in flagdown_series["banned_skills"].get(
+                            player_id, set()
+                        )
+                    }
             zone_elapsed_ms = (
                 lobby_state.get("elapsed_ms", 0)
                 if lobby.zone_enabled_for(player_id)
@@ -1246,6 +1459,12 @@ def handle_client(conn, player_id):
             ]
             reported_hit_events = client_data.get("hit_events", [])
             if not isinstance(reported_hit_events, list):
+                reported_hit_events = []
+            if (
+                mode == GAME_MODE_FLAGDOWN
+                and flagdown_series is not None
+                and flagdown_series.get("phase") != "active"
+            ):
                 reported_hit_events = []
             for hit_event, server_mine_event in (
                 [(event, True) for event in mine_hits]
@@ -1908,10 +2127,15 @@ def handle_client(conn, player_id):
                 if isinstance(skill_events, list) and (
                     (players[player_id]["hp"] > 0 or suicide_detonated)
                     and time.monotonic() >= players[player_id].get("stunned_until", 0.0)
+                    and not (
+                        mode == GAME_MODE_FLAGDOWN
+                        and flagdown_series is not None
+                        and flagdown_series.get("phase") != "active"
+                    )
                 ):
                     allowed_skills = {
                         "폭탄받아라!", "자폭", "매의 눈", "와드", "영혼탄환",
-                        "보호막", "은신", "텔포", "기절탄", "플레어건",
+                        "보호막", "은신", "텔포", "기절탄", "지뢰", "플레어건",
                     }
                     for skill_event in skill_events[:8]:
                         if not isinstance(skill_event, dict):
@@ -1930,6 +2154,21 @@ def handle_client(conn, player_id):
                             or not 0 <= skill_y < mode_map_dimensions(mode)[1] * 32
                         ):
                             continue
+                        if mode == GAME_MODE_FLAGDOWN and flagdown_series is not None:
+                            selected_skills = set(
+                                flagdown_series["skill_loadouts"].get(
+                                    player_id, {}
+                                ).values()
+                            )
+                            if skill_name not in selected_skills:
+                                continue
+                            if skill_name in flagdown_series["banned_skills"].get(
+                                player_id, set()
+                            ):
+                                continue
+                            flagdown_series["used_skills"].setdefault(
+                                player_id, set()
+                            ).add(skill_name)
                         skill_event_request = skill_event
                         skill_event = {
                             "event_id": events["next_spectator_skill_event_id"],
@@ -1956,6 +2195,32 @@ def handle_client(conn, player_id):
                     events["spectator_skill_events"][:] = events[
                         "spectator_skill_events"
                     ][-128:]
+                reported_used_skills = client_data.get(
+                    "flagdown_used_skills", []
+                )
+                if (
+                    mode == GAME_MODE_FLAGDOWN
+                    and flagdown_series is not None
+                    and flagdown_series.get("phase") == "active"
+                    and isinstance(reported_used_skills, list)
+                ):
+                    selected_skills = set(
+                        flagdown_series["skill_loadouts"].get(
+                            player_id, {}
+                        ).values()
+                    )
+                    banned_skills = flagdown_series["banned_skills"].get(
+                        player_id, set()
+                    )
+                    for skill_name in reported_used_skills[:4]:
+                        if (
+                            skill_name == "자폭"
+                            and skill_name in selected_skills
+                            and skill_name not in banned_skills
+                        ):
+                            flagdown_series["used_skills"].setdefault(
+                                player_id, set()
+                            ).add(skill_name)
                 events["verified_bullet_events"] = {
                     event_id: bullet_info
                     for event_id, bullet_info
@@ -2033,88 +2298,106 @@ def handle_client(conn, player_id):
                     and mode == GAME_MODE_FLAGDOWN
                     and lobby.started[mode]
                 ):
-                    previous_update = events["flagdown_updated_at"]
-                    events["flagdown_updated_at"] = now_monotonic
-                    capture_elapsed = (
-                        min(0.25, max(0.0, now_monotonic - previous_update))
-                        if previous_update is not None
-                        else 0.0
-                    )
-                    map_width, map_height = mode_map_dimensions(mode)
-                    center_x = map_width * 32 / 2
-                    center_y = map_height * 32 / 2
-                    present_teams = set()
-                    active_match_ids = (
-                        set(match_player_ids)
-                        & lobby.active_player_ids(mode)
-                    )
-                    for active_id in active_match_ids:
-                        candidate = players.get(active_id)
-                        team_id = lobby.team_for(active_id)
-                        if (
-                            candidate is None
-                            or candidate["hp"] <= 0
-                            or team_id not in events["flagdown_progress"]
-                        ):
-                            continue
-                        try:
-                            player_x = float(candidate.get("posX", 0)) + 36
-                            player_y = float(candidate.get("posY", 0)) + 36
-                        except (TypeError, ValueError):
-                            continue
-                        if (
-                            math.isfinite(player_x)
-                            and math.isfinite(player_y)
-                            and (player_x - center_x) ** 2 + (player_y - center_y) ** 2
-                            <= FLAGDOWN_CAPTURE_RADIUS ** 2
-                        ):
-                            present_teams.add(team_id)
-                    if len(present_teams) == 1 and capture_elapsed:
-                        capturing_team = next(iter(present_teams))
-                        events["flagdown_progress"][capturing_team] = min(
-                            FLAGDOWN_CAPTURE_GOAL,
-                            events["flagdown_progress"][capturing_team]
-                            + capture_elapsed * FLAGDOWN_CAPTURE_RATE,
+                    flagdown_series = events["flagdown_series"]
+                    if flagdown_series["phase"] == "active":
+                        previous_update = events["flagdown_updated_at"]
+                        events["flagdown_updated_at"] = now_monotonic
+                        capture_elapsed = (
+                            min(0.25, max(0.0, now_monotonic - previous_update))
+                            if previous_update is not None
+                            else 0.0
                         )
-                    winning_team = next(
-                        (
-                            team_id
-                            for team_id, progress in events["flagdown_progress"].items()
-                            if progress >= FLAGDOWN_CAPTURE_GOAL
-                        ),
-                        None,
-                    )
-                    if winning_team is not None:
-                        winner_ids = [
-                            match_id
-                            for match_id in match_player_ids
-                            if lobby.team_for(match_id) == winning_team
-                        ]
-                        completed_match_winner_ids[mode] = winner_ids
-                        result_pending_player_ids[mode] = (
-                            active_match_ids & players.keys()
-                        )
-                    elif (
-                        lobby_state.get("elapsed_ms", 0) >= FLAGDOWN_DURATION_MS
-                    ):
+                        map_width, map_height = mode_map_dimensions(mode)
+                        center_x = map_width * 32 / 2
+                        center_y = map_height * 32 / 2
+                        present_teams = set()
                         active_match_ids = (
                             set(match_player_ids)
                             & lobby.active_player_ids(mode)
-                            & players.keys()
                         )
-                        blue_score = events["flagdown_progress"][0]
-                        red_score = events["flagdown_progress"][1]
-                        if math.isclose(blue_score, red_score, abs_tol=1e-6):
-                            winner_ids = []
-                        else:
-                            winning_team = 0 if blue_score > red_score else 1
-                            winner_ids = [
-                                match_id
-                                for match_id in match_player_ids
-                                if lobby.team_for(match_id) == winning_team
-                            ]
-                        completed_match_winner_ids[mode] = winner_ids
-                        result_pending_player_ids[mode] = active_match_ids
+                        for active_id in active_match_ids:
+                            candidate = players.get(active_id)
+                            team_id = lobby.team_for(active_id)
+                            if (
+                                candidate is None
+                                or candidate["hp"] <= 0
+                                or team_id not in events["flagdown_progress"]
+                            ):
+                                continue
+                            try:
+                                player_x = float(candidate.get("posX", 0)) + 36
+                                player_y = float(candidate.get("posY", 0)) + 36
+                            except (TypeError, ValueError):
+                                continue
+                            if (
+                                math.isfinite(player_x)
+                                and math.isfinite(player_y)
+                                and (player_x - center_x) ** 2 + (player_y - center_y) ** 2
+                                <= FLAGDOWN_CAPTURE_RADIUS ** 2
+                            ):
+                                present_teams.add(team_id)
+                        if len(present_teams) == 1 and capture_elapsed:
+                            capturing_team = next(iter(present_teams))
+                            events["flagdown_progress"][capturing_team] = min(
+                                FLAGDOWN_CAPTURE_GOAL,
+                                events["flagdown_progress"][capturing_team]
+                                + capture_elapsed * FLAGDOWN_CAPTURE_RATE,
+                            )
+                        winning_team = next(
+                            (
+                                team_id
+                                for team_id, progress in events["flagdown_progress"].items()
+                                if progress >= FLAGDOWN_CAPTURE_GOAL
+                            ),
+                            None,
+                        )
+                        round_elapsed_ms = max(
+                            0,
+                            round((now_monotonic - flagdown_series["round_started_at"]) * 1000),
+                        )
+                        round_finished = (
+                            winning_team is not None
+                            or round_elapsed_ms >= flagdown_series["round_duration_ms"]
+                        )
+                        if round_finished:
+                            outcome = resolve_flagdown_round(
+                                flagdown_series,
+                                events["flagdown_progress"],
+                                now_monotonic,
+                            )
+                            carry_forward_used_flagdown_skills(flagdown_series)
+                            if outcome == "result":
+                                events["flagdown_progress"] = {0: 0.0, 1: 0.0}
+                                events["flagdown_updated_at"] = None
+                                events["damage_events"].clear()
+                                events["kill_events"].clear()
+                                events["mines"].clear()
+                                events["mine_hit_authorizations"].clear()
+                                events["mine_blast_events"].clear()
+                                events["bullet_events"].clear()
+                                events["verified_bullet_events"].clear()
+                                events["client_bullet_tokens"].clear()
+                                events["linked_clones"].clear()
+                                events["weapon_effect_events"].clear()
+                                events["spectator_skill_events"].clear()
+                                events["supply_drops"].clear()
+                            elif outcome in ("complete", "draw"):
+                                winning_team = flagdown_series.get("winner_team")
+                                winner_ids = (
+                                    [
+                                        match_id
+                                        for match_id in match_player_ids
+                                        if lobby.team_for(match_id) == winning_team
+                                    ]
+                                    if winning_team is not None
+                                    else []
+                                )
+                                completed_match_winner_ids[mode] = winner_ids
+                                result_pending_player_ids[mode] = (
+                                    set(match_player_ids)
+                                    & lobby.active_player_ids(mode)
+                                    & players.keys()
+                                )
                 if (
                     winner_ids is None
                     and mode == GAME_MODE_DEATHMATCH
@@ -2252,10 +2535,76 @@ def handle_client(conn, player_id):
                 player["kill_scores"] = dict(score_snapshot)
                 player["kill_count"] = score_snapshot.get(snapshot_player_id, 0)
                 player["match_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                player["flagdown_remaining_ms"] = max(
-                    0,
-                    FLAGDOWN_DURATION_MS - lobby_state.get("elapsed_ms", 0),
-                )
+                flagdown_series = events.get("flagdown_series")
+                if mode == GAME_MODE_FLAGDOWN and flagdown_series is not None:
+                    round_elapsed_ms = (
+                        max(
+                            0,
+                            round(
+                                (now_monotonic - flagdown_series["round_started_at"])
+                                * 1000
+                            ),
+                        )
+                        if flagdown_series["phase"] == "active"
+                        else 0
+                    )
+                    player["flagdown_round_number"] = flagdown_series["round_number"]
+                    player["flagdown_phase"] = flagdown_series["phase"]
+                    player["flagdown_round_elapsed_ms"] = round_elapsed_ms
+                    player["flagdown_round_duration_ms"] = flagdown_series[
+                        "round_duration_ms"
+                    ]
+                    player["flagdown_remaining_ms"] = max(
+                        0,
+                        flagdown_series["round_duration_ms"] - round_elapsed_ms,
+                    )
+                    player["flagdown_round_wins"] = dict(
+                        flagdown_series["round_wins"]
+                    )
+                    player["flagdown_round_results"] = list(
+                        flagdown_series["round_results"]
+                    )
+                    player["flagdown_round_result"] = dict(
+                        flagdown_series.get("round_result", {})
+                    )
+                    player["flagdown_round_used_skills"] = sorted(
+                        flagdown_series["used_skills"].get(
+                            snapshot_player_id, set()
+                        )
+                    )
+                    player["flagdown_banned_skills"] = sorted(
+                        flagdown_series["banned_skills"].get(
+                            snapshot_player_id, set()
+                        )
+                    )
+                    player["skill_loadout"] = dict(
+                        flagdown_series["skill_loadouts"].get(
+                            snapshot_player_id, {}
+                        )
+                    )
+                    player["flagdown_skill_loadouts"] = {
+                        str(loadout_player_id): dict(loadout)
+                        for loadout_player_id, loadout in flagdown_series[
+                            "skill_loadouts"
+                        ].items()
+                    }
+                    player["flagdown_pick_ready_count"] = len(
+                        flagdown_series["pick_ready_players"]
+                    )
+                    player["flagdown_pick_player_count"] = len(
+                        set(match_player_ids)
+                        & lobby.active_player_ids(mode)
+                        & players.keys()
+                    )
+                else:
+                    player["flagdown_round_number"] = 1
+                    player["flagdown_phase"] = "active"
+                    player["flagdown_round_elapsed_ms"] = 0
+                    player["flagdown_round_duration_ms"] = FLAGDOWN_DURATION_MS
+                    player["flagdown_remaining_ms"] = max(
+                        0,
+                        FLAGDOWN_DURATION_MS - lobby_state.get("elapsed_ms", 0),
+                    )
                 player["team_id"] = lobby.team_for(snapshot_player_id)
                 player["team_spawn_index"] = lobby.team_spawn_index(snapshot_player_id)
                 player["flagdown_progress"] = dict(events["flagdown_progress"])

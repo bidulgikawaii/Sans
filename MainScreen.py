@@ -150,7 +150,7 @@ class MainScreenRenderer:
                 True,
                 (255, 220, 120),
             )
-            self.surface.blit(label, (rect.x + 18, rect.y + 11))
+            self.surface.blit(label, label.get_rect(midleft=(rect.x + 18, rect.centery)))
             self.surface.blit(key_text, key_text.get_rect(midright=(rect.right - 18, rect.centery)))
             buttons["keys"][action] = rect
 
@@ -163,7 +163,12 @@ class MainScreenRenderer:
             True,
             (235, 240, 250),
         )
-        self.surface.blit(sensitivity_label, (sensitivity_rect.x + 18, sensitivity_rect.y + 13))
+        self.surface.blit(
+            sensitivity_label,
+            sensitivity_label.get_rect(
+                midleft=(sensitivity_rect.x + 18, sensitivity_rect.centery)
+            ),
+        )
         slider = pygame.Rect(sensitivity_rect.right - 540, sensitivity_rect.y + 27, 500, 8)
         pygame.draw.rect(self.surface, (70, 85, 105), slider, border_radius=4)
         progress = (
@@ -181,7 +186,10 @@ class MainScreenRenderer:
         volume_label = self.font.render(
             f"효과음 음량  {round(settings['sound_volume'] * 100)}%", True, (235, 240, 250)
         )
-        self.surface.blit(volume_label, (volume_rect.x + 18, volume_rect.y + 13))
+        self.surface.blit(
+            volume_label,
+            volume_label.get_rect(midleft=(volume_rect.x + 18, volume_rect.centery)),
+        )
         volume_slider = pygame.Rect(volume_rect.right - 420, volume_rect.y + 27, 380, 8)
         pygame.draw.rect(self.surface, (70, 85, 105), volume_slider, border_radius=4)
         volume_knob_x = volume_slider.x + round(volume_slider.width * settings["sound_volume"])
@@ -197,7 +205,10 @@ class MainScreenRenderer:
         pygame.draw.rect(self.surface, (20, 30, 48), toggle_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), toggle_rect, 2, border_radius=6)
         toggle_label = self.font.render("보유한 스킬 아이콘만 표시", True, (235, 240, 250))
-        self.surface.blit(toggle_label, (toggle_rect.x + 18, toggle_rect.y + 13))
+        self.surface.blit(
+            toggle_label,
+            toggle_label.get_rect(midleft=(toggle_rect.x + 18, toggle_rect.centery)),
+        )
         toggle_value = "켜짐" if settings["owned_skills_only"] else "꺼짐"
         toggle_text = self.font.render(toggle_value, True, (255, 220, 120))
         toggle_button = pygame.Rect(toggle_rect.right - 150, toggle_rect.y + 9, 118, 44)
@@ -213,7 +224,9 @@ class MainScreenRenderer:
         sound_zones_label = self.font.render("소리 범위 표시", True, (235, 240, 250))
         self.surface.blit(
             sound_zones_label,
-            (sound_zones_rect.x + 18, sound_zones_rect.y + 13),
+            sound_zones_label.get_rect(
+                midleft=(sound_zones_rect.x + 18, sound_zones_rect.centery)
+            ),
         )
         sound_zones_value = "켜짐" if settings["show_sound_zones"] else "꺼짐"
         sound_zones_text = self.font.render(sound_zones_value, True, (255, 220, 120))

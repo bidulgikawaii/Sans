@@ -3751,17 +3751,22 @@ def _draw_black_holes(surface, now):
     frames = IML.GetBlackHoleEffectFrames()
     for hole in active_black_holes:
         screen_x, screen_y = world_to_screen(hole["x"], hole["y"], CameraPosX, CameraPosY, camera_zoom)
-        radius = max(2, round(BLACK_HOLE_RADIUS * camera_zoom))
+        remaining_ms = max(0, hole["until"] - now)
+        collapse_scale = min(
+            1.0, remaining_ms / BLACK_HOLE_COLLAPSE_DURATION_MS
+        )
         effect_elapsed = max(0, now - hole.get("started_at", now))
         pulse = 1.0 + 0.10 * math.sin(effect_elapsed * 0.018)
+        visual_scale = camera_zoom * pulse * collapse_scale
         if frames:
             frame = frames[(effect_elapsed // 45) % len(frames)]
-            size = max(1, round(BLACK_HOLE_RADIUS * 2.2 * camera_zoom * pulse))
+            size = max(1, round(BLACK_HOLE_RADIUS * 2.2 * visual_scale))
             image = _scale_cached(frame, (size, size))
             surface.blit(image, image.get_rect(center=(round(screen_x), round(screen_y))))
         else:
-            pygame.draw.circle(surface, (115, 55, 200), (round(screen_x), round(screen_y)), round(radius * pulse), max(1, round(2 * camera_zoom)))
-            pygame.draw.circle(surface, (20, 10, 30), (round(screen_x), round(screen_y)), max(4, round(radius * 0.34)))
+            radius = max(1, round(BLACK_HOLE_RADIUS * visual_scale))
+            pygame.draw.circle(surface, (115, 55, 200), (round(screen_x), round(screen_y)), radius, max(1, round(2 * visual_scale)))
+            pygame.draw.circle(surface, (20, 10, 30), (round(screen_x), round(screen_y)), max(1, round(radius * 0.34)))
 
 
 def _apply_pull_to_player(player, hole_x, hole_y, strength):
@@ -5169,27 +5174,33 @@ def GameFrame(practice_mode: bool = False):
                 damage_age_ms = max(0, int(damage_event.get("age_ms", 0)))
                 if damage_age_ms >= DAMAGE_TEXT_LIFETIME_MS:
                     continue
+                hit_damage = damage_event.get("damage", 0)
+                hit_weapon_id = damage_event.get("weapon_id")
+                if (
+                    (
+                        str(damage_event.get("attacker_id"))
+                        == str(network.player_id)
+                        or str(target_id) == str(network.player_id)
+                    )
+                    and isinstance(hit_damage, int)
+                    and not isinstance(hit_damage, bool)
+                    and hit_damage > 0
+                ):
+                    fallback_x = my_player.X + my_player.rect.width / 2
+                    fallback_y = my_player.Y + my_player.rect.height / 2
+                    _trigger_hit_feedback(
+                        damage_event.get(
+                            "clone_x", damage_event.get("hit_x", fallback_x)
+                        ),
+                        damage_event.get(
+                            "clone_y", damage_event.get("hit_y", fallback_y)
+                        ),
+                        now,
+                        hit_weapon_id,
+                    )
                 if target is not None:
                     damage_x = target.get("posX", my_player.X) + my_player.rect.width / 2
                     damage_y = target.get("posY", my_player.Y) + my_player.rect.height / 2
-                    hit_damage = damage_event.get("damage", 0)
-                    hit_weapon_id = damage_event.get("weapon_id")
-                    if (
-                        (
-                            str(damage_event.get("attacker_id"))
-                            == str(network.player_id)
-                            or str(target_id) == str(network.player_id)
-                        )
-                        and isinstance(hit_damage, int)
-                        and not isinstance(hit_damage, bool)
-                        and hit_damage > 0
-                    ):
-                        _trigger_hit_feedback(
-                            damage_event.get("clone_x", damage_x),
-                            damage_event.get("clone_y", damage_y),
-                            now,
-                            hit_weapon_id,
-                        )
                     if (
                         str(damage_event.get("attacker_id"))
                         == str(network.player_id)
@@ -6584,10 +6595,13 @@ def GameFrame(practice_mode: bool = False):
         if is_mine_placer:
             other_image = other_image.copy()
             other_image.set_alpha(145)
-        other_player_rect = display.blit(
-            other_image,
-            (other_screen_x + stun_offset_x, other_screen_y + stun_offset_y),
+        other_player_bounds = other_image.get_rect(
+            topleft=(
+                other_screen_x + stun_offset_x,
+                other_screen_y + stun_offset_y,
+            )
         )
+        display.blit(other_image, other_player_bounds)
 
         other_center_x, other_center_y = get_player_screen_center(other_render_x, other_render_y, IML.Player.get_width(), IML.Player.get_height(), CameraPosX, CameraPosY, camera_zoom)
         other_center_x += stun_offset_x
@@ -6658,23 +6672,21 @@ def GameFrame(practice_mode: bool = False):
                 other_gun_rect = other_rotated_gun.get_rect()
                 other_gun_rect.center = (other_center_x, other_center_y)
                 display.blit(other_rotated_gun, other_gun_rect)
-        other_name = _player_name_surface(
-            str(p_info.get("name", f"P{p_id}")),
-            team_color or (255, 230, 160),
-        )
-        other_name_rect = other_name.get_rect(
-            midbottom=(other_player_rect.centerx, other_player_rect.top)
-        )
-        if hawk_vision_active:
-            eye_center = (other_player_rect.centerx, other_player_rect.top - 6)
-            eye_rect = pygame.Rect(0, 0, 16, 10)
-            eye_rect.center = eye_center
-            other_name_rect.midbottom = (other_player_rect.centerx, eye_rect.top - 2)
-            hawk_eye_markers.append(eye_center)
-        display.blit(
-            other_name,
-            other_name_rect,
-        )
+        if display.get_rect().contains(other_player_bounds):
+            other_name = _player_name_surface(
+                str(p_info.get("name", f"P{p_id}")),
+                team_color or (255, 230, 160),
+            )
+            other_name_rect = other_name.get_rect(
+                midbottom=(other_player_bounds.centerx, other_player_bounds.top)
+            )
+            if hawk_vision_active:
+                eye_center = (other_player_bounds.centerx, other_player_bounds.top - 8)
+                eye_rect = pygame.Rect(0, 0, 24, 16)
+                eye_rect.center = eye_center
+                other_name_rect.midbottom = (other_player_bounds.centerx, eye_rect.top - 2)
+                hawk_eye_markers.append(eye_center)
+            display.blit(other_name, other_name_rect)
 
     for clone in linked_clones:
         if not is_visible(clone["x"], clone["y"]):

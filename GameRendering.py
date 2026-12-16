@@ -347,7 +347,7 @@ def draw_team_marker(surface, center_x, feet_y, zoom, color):
     pygame.draw.ellipse(surface, (235, 250, 255), rect, max(1, round(2 * zoom)))
 
 
-def draw_hawk_eye_marker(surface, center, size=(16, 10)):
+def draw_hawk_eye_marker(surface, center, size=(24, 16)):
     eye_rect = pygame.Rect(0, 0, *size)
     eye_rect.center = (round(center[0]), round(center[1]))
     pygame.draw.ellipse(surface, (225, 248, 255), eye_rect)

@@ -1708,6 +1708,8 @@ def handle_client(conn, player_id):
                     "damage": damage,
                     "shield_damage": shield_damage,
                     "hit_part": hit_event.get("hit_part", "body"),
+                    "hit_x": target["posX"] + 36,
+                    "hit_y": target["posY"] + 36,
                     "stun_ms": stun_ms,
                     "weapon_id": hit_weapon_id,
                     "scythe_explosion": scythe_explosion,

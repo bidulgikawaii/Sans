@@ -13,6 +13,7 @@ from Config import (
     LOCAL_TLS_DIR,
     MAX_PLAYERS,
     NETWORK_BUFFER_SIZE,
+    ONLINE_PROFILE,
     SERVER_IP,
     SERVER_IP_FALLBACK,
     SERVER_PORT,
@@ -65,20 +66,44 @@ class NetworkState:
     last_lobby_request_at: int = 0
 
 
+def _connection_settings():
+    profile = ONLINE_PROFILE or {}
+    host = os.getenv("SANS_HOST") or profile.get("host")
+    port = int(os.getenv("SANS_PORT", profile.get("port", SERVER_PORT)))
+    cafile = os.getenv("SANS_TLS_CA")
+    context = None
+    if cafile:
+        context = ssl.create_default_context(cafile=cafile)
+    elif profile:
+        context = ssl.create_default_context(cadata=profile.get("ca_pem"))
+    elif os.getenv("SANS_TLS") == "1":
+        context = ssl.create_default_context()
+    elif LOCAL_TLS_DIR is not None:
+        if host and host not in ("127.0.0.1", "localhost"):
+            context = ssl.create_default_context()
+        else:
+            context = ssl.create_default_context(cafile=LOCAL_TLS_DIR / "localhost.pem")
+    # An explicitly chosen endpoint or TLS verification failure must never
+    # silently connect the player to another server on their own computer.
+    hosts = (host or SERVER_IP,) if host or context else dict.fromkeys((SERVER_IP, SERVER_IP_FALLBACK))
+    return hosts, port, context
+
+
 def connect_to_server(allow_offline=True):
     """설정된 주소 순서대로 연결하고, 실패하면 오프라인 클라이언트를 반환합니다."""
     last_error = None
-    cafile = os.getenv("SANS_TLS_CA")
-    if LOCAL_TLS_DIR is not None and not cafile and os.getenv("SANS_TLS") != "1":
-        cafile = LOCAL_TLS_DIR / "localhost.pem"
-    use_tls = cafile or os.getenv("SANS_TLS") == "1"
-    context = ssl.create_default_context(cafile=cafile or None) if use_tls else None
-    hosts = (os.environ["SANS_HOST"],) if os.getenv("SANS_HOST") else dict.fromkeys((SERVER_IP, SERVER_IP_FALLBACK))
+    try:
+        hosts, port, context = _connection_settings()
+    except (OSError, ValueError) as exc:
+        if not allow_offline:
+            raise
+        print(f"게임 서버 TLS/포트 설정을 확인하세요: {exc}")
+        return OfflineClient()
     for host in hosts:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         client_socket.settimeout(2.0)
         try:
-            client_socket.connect((host, int(os.getenv("SANS_PORT", SERVER_PORT))))
+            client_socket.connect((host, port))
             if context:
                 client_socket = context.wrap_socket(client_socket, server_hostname=host)
             client_socket.settimeout(10.0)

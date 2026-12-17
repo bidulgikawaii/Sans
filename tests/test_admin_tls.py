@@ -11,13 +11,14 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import Server
 from AdminAuth import encode_code, load_security
 from Config import GAME_MODE_DEATHMATCH as MODE, GAME_MODE_FLAGDOWN, GAME_MODE_DEBUG
 from Lobby import LobbyState
-from NetworkProtocol import FramedSocket, dumps, loads
+from NetworkProtocol import ADMIN_VERSION, FramedSocket, dumps, loads
 from TileGenerator import Tile
 
 OPENSSL = shutil.which("openssl") or Path("C:/Program Files/Git/usr/bin/openssl.exe")
@@ -37,12 +38,13 @@ class AdminTLSTests(unittest.TestCase):
         self.code = secrets.token_hex()
         with patch.dict(os.environ, {
             "SANS_ADMIN_HASH": encode_code(self.code),
+            "SANS_SUPER_ADMIN_HASH": "",
             "SANS_TLS_CERT": str(crt), "SANS_TLS_KEY": str(key),
         }):
             context, auth = load_security()
         self.client_context = ssl.create_default_context(cafile=str(crt))
         self.server = patch.multiple(
-            Server, auth=auth, tls_context=context, lobby=LobbyState(), players={},
+            Server, auth=auth, admin_access=Server.AdminAccess(), tls_context=context, lobby=LobbyState(), players={},
             match_events={m: Server.new_match_events() for m in (MODE, GAME_MODE_FLAGDOWN, GAME_MODE_DEBUG)},
             completed_match_winner_ids={},
             result_pending_player_ids={}, player_count=0,
@@ -68,12 +70,21 @@ class AdminTLSTests(unittest.TestCase):
         init = loads(client.recv(1024))
         self.assertEqual(init["init_id"], pid)
         self.assertTrue(init["admin_available"])
+        self.assertEqual(init["admin_version"], ADMIN_VERSION)
+        client.revision = 0
+        client.pid = pid
         return pid, client
 
     @staticmethod
     def send(client, **packet):
+        if packet.get("type") == "admin":
+            packet.setdefault("version", ADMIN_VERSION)
+            packet.setdefault("revision", client.revision)
         client.sendall(dumps(packet))
-        return loads(client.recv(4096))
+        reply = loads(client.recv(4096))
+        state = reply.get(client.pid, {}).get("control", reply)
+        client.revision = state.get("revision", client.revision)
+        return reply
 
     def prepare_lane(self, mode, positions):
         with Server.player_lock:
@@ -121,6 +132,93 @@ class AdminTLSTests(unittest.TestCase):
             Server.lobby.start_at[mode] = time.monotonic() - 1
             self.assertTrue(Server.lobby.status(pid)["started"])
         return pid, client
+
+    def test_simultaneous_auth_and_one_owner_across_modes(self):
+        a, b = self.connect(), self.connect()
+        for pid, client in (a, b):
+            self.assertTrue(self.send(client, type="lobby_join", mode=MODE)["accepted"])
+        for pid, client in (a, b):
+            self.send(client, type="lobby_ready", ready=True)
+        with Server.player_lock:
+            Server.lobby.start_at[MODE] = time.monotonic() - 1
+            self.assertTrue(Server.lobby.status(a[0])["started"])
+
+        def race(action, seq):
+            ready = threading.Barrier(2)
+            def request(pair):
+                ready.wait(timeout=5)
+                fields = {"code": self.code} if action == "login" else {}
+                return self.send(pair[1], type="admin", action=action, seq=seq, **fields)["result"]
+            with ThreadPoolExecutor(2) as pool:
+                return list(pool.map(request, (a, b)))
+
+        self.assertEqual(race("login", 1), ["authenticated"] * 2)
+        results = race("cast", 2)
+        self.assertCountEqual(results, ["cast", "occupied"])
+        winner, loser = (a, b) if results[0] == "cast" else (b, a)
+        self.assertEqual(self.send(winner[1], type="admin", action="close", seq=3)["result"], "closed")
+        other_pid, other = self.start_solo_practice()
+        self.assertEqual(self.send(other, type="admin", action="login", code=self.code, seq=1)["result"],
+                         "authenticated")
+        self.assertEqual(self.send(other, type="admin", action="cast", seq=2)["result"], "occupied")
+        self.assertEqual(self.send(loser[1], type="admin", action="apply", seq=3,
+                                   targets=[winner[0]], changes={"hud": False})["result"], "denied")
+        self.assertEqual(self.send(winner[1], type="admin", action="release", seq=4)["result"], "released")
+        self.send(other, posX=100, posY=100, hp=100, angle=0)
+        self.assertEqual(self.send(other, type="admin", action="cast", seq=3)["result"], "cast")
+        self.assertEqual(Server.admin_access.owner, other_pid)
+        other.close()
+        self.threads[-1].join(3)
+        self.assertIsNone(Server.admin_access.owner)
+
+    def test_immunity_suspension_reconnect_and_delayed_requests(self):
+        elevated = secrets.token_hex(16)
+        Server.auth = Server.AdminAuth(encode_code(self.code), encode_code(elevated))
+        (aid, a), (bid, b), (cid, c) = self.start_panel(3)
+        self.change([bid, cid], damage=0, speed=0, skills=False, hud=False)
+        self.assertEqual(self.send(b, type="admin", seq=1, action="login", code=self.code)["result"],
+                         "authenticated")
+        state = self.send(b, **self.frame)[bid]["control"]
+        self.assertEqual(state["role"], "ADMIN")
+        self.assertNotIn("admins", state)
+        self.assertEqual([state[k] for k in ("damage", "speed", "skills", "hud")], [1, 1, True, True])
+        self.assertEqual([m["id"] for m in self.send(a, **self.frame)[aid]["control"]["targets"]], [cid])
+        self.assertEqual(self.send(a, type="admin", seq=4, action="apply", targets=[bid, cid],
+                                   changes={"hud": True})["result"], "invalid")
+        self.assertFalse(self.send(c, **self.frame)[cid]["control"]["hud"])
+        self.assertEqual(self.send(b, type="admin", seq=2, action="set_global", enabled=False,
+                                   role="SUPER_ADMIN")["result"], "denied")
+        self.assertEqual(self.send(b, type="admin", seq=3, action="login", code=elevated)["result"],
+                         "super_authenticated")
+        old = a.revision
+        self.assertEqual(self.send(b, type="admin", seq=4, action="withdraw", target=aid)["result"], "withdrawn")
+        self.assertTrue(self.send(c, **self.frame)[cid]["control"]["hud"])
+        self.assertEqual(self.send(a, type="admin", seq=5, action="login", code=self.code)["result"],
+                         "authenticated")
+        self.assertEqual(self.send(a, type="admin", seq=6, action="cast")["result"], "approval_required")
+        self.assertEqual(self.send(b, type="admin", seq=5, action="grant", target=aid)["result"], "granted")
+        self.send(a, **self.frame)
+        self.assertEqual(self.send(a, type="admin", seq=7, action="cast")["result"], "cast")
+        self.assertEqual(self.send(a, type="admin", seq=8, action="apply", revision=old, targets=[cid],
+                                   changes={"hud": False})["result"], "stale")
+        self.assertTrue(self.send(c, **self.frame)[cid]["control"]["hud"])
+        self.assertEqual(self.send(a, type="admin", seq=9, action="apply", targets=[cid],
+                                   changes={"hud": False})["result"], "applied")
+        self.assertEqual(self.send(b, type="admin", seq=6, action="set_enabled", target=aid,
+                                   enabled=False)["result"], "updated")
+        state = self.send(a, **self.frame)[aid]["control"]
+        self.assertTrue(state["admin"] and state["suspended"])
+        self.assertFalse(state["panel_open"] or state["owns_panel"])
+        self.assertTrue(self.send(c, **self.frame)[cid]["control"]["hud"])
+        self.assertEqual(self.send(a, type="admin", seq=10, action="cast")["result"], "disabled")
+        a.close()
+        self.threads[0].join(3)
+        did, d = self.connect()
+        self.assertEqual(self.send(d, type="admin", seq=1, action="login", code=self.code)["result"],
+                         "authenticated")
+        self.assertEqual(self.send(d, type="admin", seq=2, action="cast")["result"], "approval_required")
+        roster = self.send(b, **self.frame)[bid]["control"]["admins"]
+        self.assertEqual({m["id"] for m in roster}, {bid, did})
 
     def test_solo_reverse_shot_stops_on_training_dummy(self):
         pid, client = self.start_solo_practice()

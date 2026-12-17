@@ -3,6 +3,7 @@
 
 import json as _json
 from pathlib import Path as _Path
+from NetworkConfig import APP_DIR as _APP_DIR, read_online_profile as _read_online_profile
 
 # 시간 제한은 이름에 단위가 따로 적혀 있지 않으면 밀리초로 공유합니다.
 # 네트워크
@@ -12,12 +13,13 @@ ServerIp2 = SERVER_IP_FALLBACK
 SERVER_PORT = 5555
 LEADERBOARD_PORT = 5556
 
-# 로컬 TLS 설정을 둔 PC에서만 게임과 랭킹 서버를 루프백으로 제한합니다.
+# 온라인 게임 설정은 로컬 개발 설정과 독립적입니다. 랭킹 HTTP 수신 범위는 유지합니다.
+ONLINE_PROFILE = _read_online_profile()
 LOCAL_TLS_DIR = None
-_local_config = _Path("network.local.json")
+_local_config = _APP_DIR / "network.local.json"
 if _local_config.is_file():
     _local = _json.loads(_local_config.read_text(encoding="utf-8-sig"))
-    LOCAL_TLS_DIR = _Path(_local["tls_dir"])
+    LOCAL_TLS_DIR = _APP_DIR / _Path(_local["tls_dir"])
     SERVER_IP = "127.0.0.1"
     SERVER_PORT = int(_local.get("port", SERVER_PORT))
     LEADERBOARD_PORT = int(_local.get("leaderboard_port", LEADERBOARD_PORT))

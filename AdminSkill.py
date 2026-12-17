@@ -22,6 +22,15 @@ MAX_MOVE_INTERVAL = 0.10
 class Session:
     admin: bool = False
     sequence: int = 0
+    super_admin: bool = False
+    suspended: bool = False
+    needs_grant: bool = False
+
+    @property
+    def role(self):
+        if self.super_admin:
+            return "SUPER_ADMIN"
+        return "ADMIN" if self.admin else "PLAYER"
 
     def accept(self, request):
         seq = request.get("seq")
@@ -29,6 +38,152 @@ class Session:
             return False
         self.sequence = seq
         return True
+
+
+class AdminAccess:
+    """One authority across all modes. Server.player_lock covers checks and changes."""
+
+    def __init__(self):
+        self.admins = {}
+        self.enabled = True
+        self.owner = None
+        self.revision = 0
+        self.require_approval = False
+
+    def login(self, session, pid, elevated, controls):
+        if not session.admin:
+            session.needs_grant = self.require_approval
+        session.admin = True
+        if elevated:
+            session.super_admin = True
+            session.suspended = session.needs_grant = False
+        self.admins[pid] = session
+        for state in controls:
+            state.reset_target(pid)
+
+    def _release(self, controls, *, forced=False):
+        old = self.owner
+        if old is None:
+            return
+        if forced and not self.admins[old].super_admin:
+            self.admins[old].needs_grant = True
+            self.require_approval = True
+        for state in controls:
+            state.remove_owner(old)
+        self.owner = None
+        self.revision += 1
+
+    def logout(self, pid, controls):
+        if pid == self.owner:
+            self._release(controls)
+        session = self.admins.pop(pid, None)
+        if session:
+            session.admin = session.super_admin = False
+
+    def _manage(self, session, action, packet, controls):
+        if not session.super_admin:
+            return "denied"
+        if action == "clear_all":
+            for state in controls:
+                state.reset_effects()
+            self.revision += 1
+            return "cleared"
+        enabled = packet.get("enabled")
+        if action in ("set_global", "set_enabled") and type(enabled) is not bool:
+            return "invalid"
+        if action == "set_global":
+            self.enabled = enabled
+            if not enabled:
+                self._release(controls)
+                for state in controls:
+                    state.reset_effects(close=True)
+            self.revision += 1
+            return "updated"
+        target = packet.get("target")
+        if not isinstance(target, str) or target not in self.admins:
+            return "invalid"
+        other = self.admins[target]
+        if action == "set_enabled":
+            if other.super_admin:
+                return "denied"
+            other.suspended = not enabled
+            if not enabled:
+                # There is no persistent account ID. New logins need explicit approval.
+                self.require_approval = True
+                if self.owner == target:
+                    self._release(controls)
+                for state in controls:
+                    state.remove_owner(target)
+            else:
+                other.needs_grant = False
+            self.revision += 1
+            return "updated"
+        if action == "withdraw":
+            if self.owner != target:
+                return "invalid"
+            self._release(controls, forced=True)
+            return "withdrawn"
+        if action == "grant":
+            if not self.enabled or other.suspended:
+                return "disabled"
+            if self.owner != target:
+                self._release(controls, forced=True)
+                other.needs_grant = False
+                self.owner = target
+                self.revision += 1
+            return "granted"
+        return "invalid"
+
+    def request(self, session, pid, packet, controls, mode, lobby, players, now, finished):
+        if self.admins.get(pid) is not session or not session.admin:
+            return "denied"
+        action = packet.get("action")
+        if action == "revoke":
+            self.logout(pid, controls.values())
+            return "revoked"
+        if action == "cast" and self.owner not in (None, pid):
+            return "occupied"
+        # A previously valid packet cannot be used after transfer, even if the
+        # same session is later granted the panel again.
+        revision = packet.get("revision")
+        if type(revision) is not int or revision != self.revision:
+            return "stale"
+        if action in ("set_global", "set_enabled", "withdraw", "grant", "clear_all"):
+            return self._manage(session, action, packet, controls.values())
+        if not self.enabled or session.suspended:
+            return "disabled"
+        if session.needs_grant:
+            return "approval_required"
+        if action != "cast" and self.owner != pid:
+            return "denied"
+        if action == "release":
+            self._release(controls.values())
+            return "released"
+        if mode not in controls:
+            return "inactive"
+        result = controls[mode].control(session, pid, action, mode, lobby, players,
+                                        now, finished, packet, self.admins)
+        if result == "cast" and self.owner is None:
+            self.owner = pid
+            self.revision += 1
+        return result
+
+    def snapshot(self, state, session, pid, now, mode, lobby, players):
+        data = state.snapshot(session, pid, now, mode, lobby, players, self.admins)
+        if not session.admin:
+            return data
+        data.update(role=session.role, revision=self.revision, enabled=self.enabled,
+                    suspended=session.suspended, needs_grant=session.needs_grant,
+                    owns_panel=self.owner == pid)
+        if session.super_admin:
+            data["approval_required"] = self.require_approval
+            data["admins"] = [
+                dict(id=key, name=players.get(key, {}).get("name") or key[:8],
+                     role=member.role, suspended=member.suspended,
+                     needs_grant=member.needs_grant, owns_panel=self.owner == key, me=key == pid)
+                for key, member in self.admins.items()
+            ]
+        return data
 
 
 @dataclass
@@ -154,24 +309,34 @@ class RoundControl:
             if players.get(pid, {}).get("hp", 0) <= 0:
                 self._panels.discard(pid)
 
-    def leave(self, pid):
+    def remove_owner(self, pid):
         self._panels.discard(pid)
         self._cancel(pid)
+
+    def reset_target(self, pid):
         self._overrides.pop(pid, None)
         self._damage_fractions.pop(pid, None)
+
+    def leave(self, pid):
+        self.remove_owner(pid)
+        self.reset_target(pid)
         self.movement.pop(pid, None)
 
-    def clear(self):
+    def reset_effects(self, close=False):
         self._overrides.clear()
-        self._panels.clear()
+        if close:
+            self._panels.clear()
         self._damage_fractions.clear()
+
+    def clear(self):
+        self.reset_effects(close=True)
         self.movement.clear()
 
     @staticmethod
-    def _targets(pid, mode, lobby, players):
+    def _targets(pid, mode, lobby, players, protected):
         return {
             other for other in lobby.match_player_ids[mode]
-            if other != pid and other in players
+            if other != pid and other in players and other not in protected
             and (mode != GAME_MODE_FLAGDOWN or lobby.team_for(other) != lobby.team_for(pid))
         }
 
@@ -186,7 +351,7 @@ class RoundControl:
                 return False
         return True
 
-    def control(self, session, pid, action, mode, lobby, players, now, finished, packet):
+    def control(self, session, pid, action, mode, lobby, players, now, finished, packet, protected=()):
         if not session.admin:
             return "denied"
         if action == "revoke":
@@ -215,7 +380,7 @@ class RoundControl:
             return "invalid"
 
         # 일부 대상이 퇴장했거나 잘못된 항목이 있으면 전체 요청을 거부합니다.
-        eligible = self._targets(pid, mode, lobby, players)
+        eligible = self._targets(pid, mode, lobby, players, protected)
         targets = packet.get("targets")
         if (not isinstance(targets, list) or not 0 < len(targets) <= len(eligible)
                 or not all(isinstance(t, str) and t in eligible for t in targets)
@@ -223,8 +388,7 @@ class RoundControl:
             return "invalid"
         if action == "reset":
             for target in targets:
-                self._overrides.pop(target, None)
-                self._damage_fractions.pop(target, None)
+                self.reset_target(target)
             return "reset"
 
         changes = packet.get("changes")
@@ -243,7 +407,7 @@ class RoundControl:
                 del self._overrides[target]
         return "applied"
 
-    def snapshot(self, session, pid, now, mode, lobby, players):
+    def snapshot(self, session, pid, now, mode, lobby, players, protected=()):
         settings = self.settings(pid)
         state = {
             "admin": session.admin,
@@ -258,6 +422,6 @@ class RoundControl:
                 state["targets"] = [
                     {"id": target, "name": players[target].get("name") or target[:8],
                      **self.settings(target)}
-                    for target in sorted(self._targets(pid, mode, lobby, players))
+                    for target in sorted(self._targets(pid, mode, lobby, players, protected))
                 ]
         return state

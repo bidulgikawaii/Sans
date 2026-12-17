@@ -3,7 +3,7 @@
 import pygame
 
 from FontAssets import get_game_font
-from NetworkProtocol import dumps, loads
+from NetworkProtocol import ADMIN_VERSION, dumps, loads
 
 
 # 패널 안의 논리 좌표를 입력과 그리기에 함께 사용합니다.
@@ -23,6 +23,15 @@ SLIDERS = {
 }
 INPUTS = {key: pygame.Rect(888, bar.top - 52, 120, 43) for key, bar in SLIDERS.items()}
 TOGGLES = {"skills": pygame.Rect(873, 469, 135, 44), "hud": pygame.Rect(873, 535, 135, 44)}
+MANAGE_ROWS = [pygame.Rect(32, 210 + i * 43, 976, 40) for i in range(8)]
+MANAGE_BUTTONS = {
+    "close": BUTTONS["close"],
+    "set_global": pygame.Rect(745, 103, 263, 50),
+    "set_enabled": pygame.Rect(32, 576, 212, 50),
+    "withdraw": pygame.Rect(256, 576, 205, 50),
+    "grant": pygame.Rect(473, 576, 205, 50),
+    "clear_all": pygame.Rect(725, 576, 283, 50),
+}
 
 
 class AdminPanel:
@@ -37,6 +46,14 @@ class AdminPanel:
         self.close_input()
         self.pending = None
         self.admin = False
+        self.super_admin = self.manage_open = False
+        self.enabled = True
+        self.suspended = self.needs_grant = self.owns_panel = False
+        self.approval_required = False
+        self.revision = 0
+        self.members = {}
+        self.member_id = None
+        self.member_scroll = 0
         self.legacy_server = False
         self.panel_open = False
         self.targets = {}
@@ -57,6 +74,19 @@ class AdminPanel:
     def sync(self, snapshot, now):
         state = (snapshot or {}).get("control", {})
         self.admin = state.get("admin") is True
+        self.super_admin = self.admin and state.get("role") == "SUPER_ADMIN"
+        self.enabled = state.get("enabled", True)
+        self.suspended = state.get("suspended", False)
+        self.needs_grant = state.get("needs_grant", False)
+        self.owns_panel = state.get("owns_panel", False)
+        self.approval_required = state.get("approval_required", False)
+        self.revision = state.get("revision", 0)
+        self.members = {m["id"]: m for m in state.get("admins", [])} if self.super_admin else {}
+        if not self.super_admin:
+            self.manage_open = False
+        if self.member_id not in self.members:
+            self.member_id = None
+        self.member_scroll = min(self.member_scroll, max(0, len(self.members) - len(MANAGE_ROWS)))
         self.legacy_server = self.admin and "blocked_ms" in state and "panel_open" not in state
         self.hud = state.get("hud", True)
         self.skills = state.get("skills", True)
@@ -191,11 +221,64 @@ class AdminPanel:
         self.notice = message
         self.notice_until = pygame.time.get_ticks() + 2600
 
+    def _management_actions(self):
+        actions = {
+            "set_global": {"enabled": not self.enabled},
+            "clear_all": {},
+            "close": {},
+        }
+        member = self.members.get(self.member_id)
+        if member:
+            target = {"target": self.member_id}
+            if member["role"] == "ADMIN":
+                actions["set_enabled"] = dict(target, enabled=member["suspended"])
+            if member["owns_panel"]:
+                actions["withdraw"] = target
+            elif self.enabled and not member["suspended"]:
+                actions["grant"] = target
+        return actions
+
+    def _manage(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_ESCAPE, pygame.K_F1) or (
+                    event.key == pygame.K_F8 and event.mod & pygame.KMOD_CTRL):
+                self.manage_open = False
+                return event.key != pygame.K_F1
+        elif event.type == pygame.MOUSEWHEEL:
+            self.member_scroll = max(0, min(len(self.members) - len(MANAGE_ROWS), self.member_scroll - event.y))
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not self.pending:
+            pos = self._position(event.pos)
+            for pid, row in zip(list(self.members)[self.member_scroll:], MANAGE_ROWS):
+                if row.collidepoint(pos):
+                    self.member_id = pid
+                    return True
+            for action, fields in self._management_actions().items():
+                if MANAGE_BUTTONS[action].collidepoint(pos):
+                    if action == "close":
+                        self.manage_open = False
+                    else:
+                        self.pending = {"action": action, **fields}
+                    break
+        return event.type != pygame.QUIT
+
     def handle(self, event, available):
         if event.type == pygame.WINDOWFOCUSLOST:
             self.close_input()
             self._blur()
             self.drag = None
+        if self.manage_open:
+            return self._manage(event)
+        if (event.type == pygame.KEYDOWN and not self.open and not self.pending
+                and event.mod & pygame.KMOD_CTRL):
+            if self.super_admin and event.key == pygame.K_F8:
+                if self.panel_open:
+                    self.pending = {"action": "close"}
+                    self._blur()
+                self.manage_open = True
+                return True
+            if self.admin and event.key == pygame.K_F9 and event.mod & pygame.KMOD_SHIFT:
+                self.pending = {"action": "release"}
+                return True
         if self.panel_open:
             if event.type == pygame.QUIT:
                 return False
@@ -235,8 +318,10 @@ class AdminPanel:
             if action:
                 self.pending = {"action": action}
                 return True
-        elif not self.admin and event.key == pygame.K_F12 and event.mod & pygame.KMOD_CTRL and event.mod & pygame.KMOD_SHIFT:
-            if not available:
+        if event.key == pygame.K_F12 and event.mod & pygame.KMOD_CTRL and event.mod & pygame.KMOD_SHIFT:
+            if available is None:
+                self.notify("관리자 기능을 사용하려면 서버와 클라이언트를 함께 업데이트하세요.")
+            elif not available:
                 self.notify("관리자 인증에는 활성화된 TLS 서버가 필요합니다.")
             else:
                 self.open = True
@@ -251,15 +336,28 @@ class AdminPanel:
         if not request or not getattr(client, "secure", False):
             return
         self.sequence += 1
-        client.sendall(dumps({"type": "admin", "seq": self.sequence, **request}))
+        client.sendall(dumps({"type": "admin", "seq": self.sequence, "version": ADMIN_VERSION,
+                              "revision": self.revision, **request}))
         result = loads(client.recv(4096)).get("result")
         if result in ("applied", "reset", "cancelled", "closed", "revoked"):
             self._discard_edits()
         count = len(request.get("targets", []))
         messages = {
             "authenticated": "관리자 인증 성공",
+            "super_authenticated": "최상위 관리자 인증 성공 · Ctrl+F8 권한 관리",
+            "occupied": "다른 관리자가 관리자 기능 사용 권한을 보유하고 있습니다.",
+            "disabled": "관리자 기능이 정지되어 있습니다.",
+            "approval_required": "최상위 관리자의 사용권 부여가 필요합니다.",
+            "released": "패널 사용권을 반납하고 적용한 효과를 해제했습니다.",
+            "withdrawn": "패널 사용권을 회수했습니다.",
+            "granted": "패널 사용권을 부여했습니다.",
+            "cleared": "모든 관리자 효과를 초기화했습니다.",
+            "updated": "관리자 설정을 변경했습니다.",
+            "stale": "관리자 권한이 변경되었습니다. 상태를 확인하고 다시 시도하세요.",
+            "conflict": "두 관리자 코드가 같습니다. 서버 설정을 확인하세요.",
+            "update_required": "서버와 클라이언트를 함께 업데이트하세요.",
             "failed": "관리자 인증 코드를 확인하세요.",
-            "denied": "서버에서 관리자 권한과 패널 상태를 확인할 수 없습니다. 다시 인증하세요.",
+            "denied": "이 작업을 수행할 권한이 없습니다.",
             "duplicate": "이미 처리한 요청입니다. 다시 시도하세요.",
             "no_targets": "혼자 패널을 열려면 최신 Server.py를 다시 실행한 뒤 접속하세요.",
             "limited": "인증 시도 제한 · 60초 후 다시 시도하세요.",
@@ -276,7 +374,7 @@ class AdminPanel:
         self.notify(messages.get(result, "관리자 요청이 거부되었습니다."))
 
     def draw(self, surface, font, now):
-        if self.panel_open:
+        if self.panel_open or self.manage_open:
             self._draw_editor(surface, font, now)
             return
         if self.blocked(now) and not self.open:
@@ -286,7 +384,10 @@ class AdminPanel:
             lines = ["관리자 인증 코드", "*" * len(self.code) if self.code else " ",
                      "Enter  인증     Esc  취소"]
         elif self.admin:
-            lines = ["관리자   Ctrl+F9 제어 패널",
+            title = "최상위 관리자   Ctrl+F8 권한 관리" if self.super_admin else "관리자"
+            status = ("전체 OFF" if not self.enabled else "개별 정지" if self.suspended else
+                      "승인 대기" if self.needs_grant else "사용권 보유" if self.owns_panel else "사용권 미보유")
+            lines = [f"{title}   ·   {status}", "Ctrl+F9 제어 패널     Ctrl+Shift+F9 사용권 반납",
                      "Ctrl+F10 효과 해제     Ctrl+F11 권한 해제"]
         if self.notice and now < self.notice_until:
             lines.append(self.notice)
@@ -306,6 +407,56 @@ class AdminPanel:
             width = min(image.get_width(), panel.width - 24)
             surface.blit(image, (panel.centerx - width // 2, panel.top + 10 + i * height),
                          (image.get_width() - width, 0, width, image.get_height()))
+
+    def _draw_management(self, label, button, mouse, now):
+        gold, cyan, muted = (255, 222, 141), (116, 217, 255), (159, 183, 209)
+        green, red = (134, 231, 191), (255, 155, 155)
+        small = get_game_font(17)
+        label("관리자 권한 관리", 32, 45, gold, get_game_font(31))
+        label(f"전체 서버  ·  관리자 {len(self.members)}명", 310, 46, muted, small)
+        for y in (87, 558):
+            pygame.draw.line(self.canvas, (54, 81, 108), (32, y), (1008, y))
+        owner = next((m for m in self.members.values() if m["owns_panel"]), None)
+        name = f'{owner["name"]}   #{owner["id"][:6]}' if owner else "없음"
+        label("전투 패널 사용권", 32, 128, muted)
+        label(name, 225, 128, cyan, width=495)
+        for x, title in ((48, "닉네임"), (350, "등급"), (560, "개별 기능"), (715, "사용 상태"), (890, "사용권")):
+            label(title, x, 187, muted, small)
+        for member, row in zip(list(self.members.values())[self.member_scroll:], MANAGE_ROWS):
+            selected = self.member_id == member["id"]
+            fill = (27, 79, 107) if selected else (32, 54, 75) if row.collidepoint(mouse) else (19, 35, 52)
+            pygame.draw.rect(self.canvas, fill, row, border_radius=6)
+            y = row.centery
+            name = ("(나) " if member["me"] else "") + member["name"]
+            label(name, 48, y, cyan if selected else (235, 243, 252), width=201)
+            label("#" + member["id"][:6], 260, y, muted, small, width=80)
+            label(member["role"], 350, y, gold if member["role"] == "SUPER_ADMIN" else cyan, small)
+            label("OFF" if member["suspended"] else "ON", 560, y, red if member["suspended"] else green)
+            status = ("전체 정지" if not self.enabled else "개별 정지" if member["suspended"] else
+                      "승인 대기" if member["needs_grant"] else "사용 중" if member["owns_panel"] else
+                      "대기" if owner else "획득 가능")
+            label(status, 715, y, muted)
+            label("보유" if member["owns_panel"] else "—", 890, y, gold if member["owns_panel"] else muted)
+        member = self.members.get(self.member_id)
+        actions = self._management_actions()
+        titles = {
+            "close": "닫기  Esc",
+            "set_global": "전체 기능  ON → OFF" if self.enabled else "전체 기능  OFF → ON",
+            "set_enabled": "개별 기능 켜기" if member and member["suspended"] else "개별 기능 끄기",
+            "withdraw": "사용권 회수", "grant": "사용권 부여", "clear_all": "모든 관리자 효과 초기화",
+        }
+        for action, title in titles.items():
+            button(action, title, action in actions)
+        hint = "관리자를 선택하세요. 사용권을 넘기면 이전 보유자의 효과가 해제됩니다."
+        if self.approval_required:
+            hint = "정지·회수 이후 새로 인증한 일반 관리자는 직접 사용권을 부여해야 합니다."
+        if self.notice and now < self.notice_until:
+            label(self.notice, 32, 661, gold, width=800)
+        else:
+            label(hint, 32, 661, muted, small, width=800)
+        if len(self.members) > len(MANAGE_ROWS):
+            label(f"휠로 이동  {self.member_scroll + 1}–{self.member_scroll + len(MANAGE_ROWS)}",
+                  1008, 661, muted, small, "midright")
 
     def _draw_editor(self, surface, font, now):
         if self.canvas is None:
@@ -328,12 +479,12 @@ class AdminPanel:
             canvas.blit(image, image.get_rect(**{align: (x, y)}))
 
         def button(key, text, enabled=True):
-            rect = BUTTONS[key]
+            rect = (MANAGE_BUTTONS if self.manage_open else BUTTONS)[key]
             active = enabled and self.pending is None
             hover = active and rect.collidepoint(mouse)
             fill = (41, 76, 108) if hover else (26, 49, 72)
             color = regular if active else (107, 132, 156)
-            if active and key == "apply":
+            if active and key in ("apply", "grant"):
                 fill, color = ((164, 230, 255) if hover else accent), (9, 31, 50)
             pygame.draw.rect(canvas, fill, rect, border_radius=7)
             pygame.draw.rect(canvas, accent if hover else edge, rect, 1, border_radius=7)
@@ -341,6 +492,11 @@ class AdminPanel:
 
         pygame.draw.rect(canvas, (13, 24, 38), canvas.get_rect(), border_radius=14)
         pygame.draw.rect(canvas, (97, 189, 226), canvas.get_rect(), 2, border_radius=14)
+        if self.manage_open:
+            self._draw_management(label, button, mouse, now)
+            surface.blit(pygame.transform.smoothscale(canvas, self.bounds.size)
+                         if self.bounds.size != PANEL_SIZE else canvas, self.bounds)
+            return
         for y in (90, 606):
             pygame.draw.line(canvas, edge, (32, y), (1008, y))
         pygame.draw.line(canvas, edge, (437, 113), (437, 580))

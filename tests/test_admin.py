@@ -1,14 +1,17 @@
+import json
 import os
+from pathlib import Path
 import secrets
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pygame
 
-from AdminAuth import AdminAuth, encode_code, load_security
+from AdminAuth import AdminAuth, encode_code, load_security, set_super_code
 from AdminPanel import AdminPanel
-from AdminSkill import Movement, RoundControl, Session
+from AdminSkill import AdminAccess, Movement, RoundControl, Session
 from Config import (FPS, GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN,
                     PLAYER_NORMAL_SPEED, WATER_SPEED_MULTIPLIER)
 from NetworkProtocol import dumps, loads
@@ -44,6 +47,30 @@ class AuthTests(unittest.TestCase):
                 loads(value)
         message = {"flagdown_progress": {0: 4.5, 1: 0}, "team_counts": {0: 1}}
         self.assertEqual(loads(dumps(message)), message)
+
+    def test_independent_role_secrets_and_shared_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "admin.private.json")
+            path.write_text(json.dumps({"scrypt": self.digest}))
+            with patch("AdminAuth.SECRET_FILE", path):
+                with self.assertRaises(ValueError):
+                    set_super_code(self.code)
+                code = secrets.token_hex(16)
+                set_super_code(code)
+            config = json.loads(path.read_text())
+        self.assertEqual(config["scrypt"], self.digest)
+        auth = AdminAuth(self.digest, config["super_scrypt"])
+        self.assertEqual(auth.verify("ip", code, False), "disabled")
+        self.assertEqual(auth.verify("ip", code, True), "super_authenticated")
+        self.assertEqual(auth.verify("ip", self.code, True), "authenticated")
+        for _ in range(3):
+            self.assertEqual(auth.verify("ip", "", True), "failed")
+        self.assertEqual(auth.verify("ip", code, True), "limited")
+        self.assertEqual(AdminAuth(self.digest).verify("ip", code, True), "failed")
+        with self.assertRaises(ValueError):
+            AdminAuth(self.digest, self.digest)
+        ambiguous = AdminAuth(self.digest, encode_code(self.code))
+        self.assertEqual(ambiguous.verify("ip", self.code, True), "conflict")
 
 
 class RoundTests(unittest.TestCase):
@@ -92,6 +119,53 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(self.act("apply", **edit), "denied")
         self.assertEqual(self.act(now=103), "cast")
         self.assertEqual(self.snapshot(now=120)["targets"][0]["damage"], 50)
+
+    def test_transfer_global_reset_and_shutdown_preserve_normal_combat(self):
+        access = AdminAccess()
+        controls = {GAME_MODE_DEATHMATCH: self.round, GAME_MODE_FLAGDOWN: RoundControl()}
+        sessions = {"a": Session(), "b": Session()}
+        for pid, session in sessions.items():
+            access.login(session, pid, pid == "b", controls.values())
+
+        def request(pid, action, **fields):
+            return access.request(sessions[pid], pid, dict(action=action, revision=access.revision, **fields),
+                                  controls, GAME_MODE_DEATHMATCH, self.lobby, self.players, 100, False)
+
+        self.round.movement["c"] = Movement(0, teleport_ready=120)
+        self.players["c"]["hook_pull"] = {"expires_at": 130}
+        edit = dict(targets=["c"], changes=dict(damage=0, speed=0, skills=False, hud=False))
+        self.assertEqual(request("a", "cast"), "cast")
+        self.assertEqual(request("a", "apply", **edit), "applied")
+        self.assertEqual(request("b", "grant", target="b"), "granted")
+        self.assertEqual(access.owner, "b")
+        self.assertFalse(self.snapshot()["panel_open"])
+        self.assertEqual(self.round.settings("c")["speed"], 100)
+        self.assertEqual(request("b", "cast"), "cast")
+        self.assertEqual(request("b", "apply", **edit), "applied")
+        self.assertEqual(request("b", "clear_all"), "cleared")
+        self.assertEqual(self.round.settings("c"), dict(damage=100, speed=100, skills=True, hud=True))
+        self.assertEqual(request("b", "apply", **edit), "applied")
+        self.assertEqual(request("b", "set_global", enabled=0), "invalid")
+        self.assertEqual(request("b", "set_global", enabled=False), "updated")
+        self.assertIsNone(access.owner)
+        self.assertFalse(self.snapshot("b")["panel_open"])
+        self.assertEqual(request("b", "cast"), "disabled")
+        self.assertEqual(request("b", "apply", **edit), "disabled")
+        self.assertEqual(request("b", "clear_all"), "cleared")
+        self.assertEqual(request("b", "set_global", enabled=True), "updated")
+        self.assertEqual(self.round.settings("c"), dict(damage=100, speed=100, skills=True, hud=True))
+        self.assertEqual(self.round.movement["c"].teleport_ready, 120)
+        self.assertEqual(self.players["c"]["hook_pull"]["expires_at"], 130)
+        self.assertEqual(self.players["c"]["stunned_until"], 30)
+        self.assertTrue(sessions["a"].admin and sessions["b"].super_admin)
+        self.assertEqual(request("b", "set_enabled", enabled=False, target="b"), "denied")
+        self.assertEqual(request("a", "set_enabled", enabled=False, target="b"), "denied")
+        self.assertEqual(request("b", "set_enabled", enabled=False, target="a"), "updated")
+        access.login(sessions["a"], "a", False, controls.values())
+        self.assertEqual(request("a", "cast"), "disabled")
+        self.assertEqual(request("b", "set_enabled", enabled=True, target="a"), "updated")
+        self.assertEqual(request("a", "cast"), "cast")
+        self.assertEqual(request("b", "cast"), "occupied")
 
     def test_team_targets_and_live_roster(self):
         mode = GAME_MODE_FLAGDOWN

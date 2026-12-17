@@ -8,6 +8,7 @@ import struct
 
 _HEADER = struct.Struct("!I")
 _MAX_PACKET_SIZE = 16 * 1024 * 1024
+ADMIN_VERSION = 2
 
 
 def dumps(message):

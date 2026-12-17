@@ -5,7 +5,7 @@ import socket
 import threading
 import NetworkProtocol as protocol
 from AdminAuth import AdminAuth, load_security
-from AdminSkill import Movement, RoundControl, Session
+from AdminSkill import AdminAccess, Movement, RoundControl, Session
 from ReverseMovement import ReverseRound
 from SpawnTiles import fixed_spawn_tiles
 from TileGenerator import TileGenerator
@@ -49,6 +49,7 @@ from Config import (
     NETWORK_BUFFER_SIZE,
     LEADERBOARD_PORT,
     LOCAL_TLS_DIR,
+    ONLINE_PROFILE,
     PLAYER_MAX_HP,
     SERVER_IP,
     SERVER_PORT,
@@ -108,6 +109,7 @@ from LeaderboardAPI import (
 
 
 auth = AdminAuth()
+admin_access = AdminAccess()
 tls_context = None
 
 # 서버가 총괄하는 플레이어들의 실시간 딕셔너리
@@ -362,26 +364,27 @@ def outgoing_damage(events, attacker, target, damage):
 
 
 def admin_request(session, pid, packet, ip, secure):
+    if not secure:
+        return "disabled"
     if not session.accept(packet):
         return "duplicate"
     action = packet.get("action")
     if action == "login":
+        if packet.get("version") != protocol.ADMIN_VERSION:
+            return "update_required"
+        # Hashing is intentionally outside the shared gameplay lock.
         result = auth.verify(ip, packet.get("code"), secure)
-        if result == "authenticated":
-            session.admin = True
+        if result in ("authenticated", "super_authenticated"):
+            with player_lock:
+                admin_access.login(session, pid, result == "super_authenticated",
+                                   (e["control"] for e in match_events.values()))
         print(f"[관리자] {pid} login {result}")
         return result
     with player_lock:
         mode = lobby.mode_for(pid)
-        if mode is None:
-            if action == "revoke" and session.admin:
-                session.admin = False
-                result = "revoked"
-            else:
-                result = "denied"
-        else:
-            state = match_events[mode]["control"]
-            now = time.monotonic()
+        now = time.monotonic()
+        finished = True
+        if mode is not None:
             duration_ms = {
                 GAME_MODE_DEATHMATCH: DEATHMATCH_DURATION_MS,
                 GAME_MODE_FLAGDOWN: FLAGDOWN_DURATION_MS,
@@ -390,7 +393,8 @@ def admin_request(session, pid, packet, ip, secure):
             finished = mode in completed_match_winner_ids or (
                 duration_ms is not None and start is not None and (now - start) * 1000 >= duration_ms
             )
-            result = state.control(session, pid, action, mode, lobby, players, now, finished, packet)
+        controls = {key: events["control"] for key, events in match_events.items()}
+        result = admin_access.request(session, pid, packet, controls, mode, lobby, players, now, finished)
     if result in ("applied", "reset"):
         changes = packet["changes"] if result == "applied" else "기본값"
         print(f"[관리자] {pid} {result} 대상={packet['targets']} 설정={changes}")
@@ -487,6 +491,7 @@ def handle_client(conn, player_id):
         conn.send(protocol.dumps({
             "init_id": player_id, "seed": SERVER_SEED,
             "admin_available": auth.enabled and conn.secure,
+            "admin_version": protocol.ADMIN_VERSION,
         }))
     except OSError:
         conn.close()
@@ -573,7 +578,8 @@ def handle_client(conn, player_id):
             if client_data.get("type") == "admin":
                 result = admin_request(session, player_id, client_data, ip, conn.secure)
                 del client_data, data
-                conn.sendall(protocol.dumps({"type": "admin", "result": result}))
+                conn.sendall(protocol.dumps({"type": "admin", "result": result,
+                                             "revision": admin_access.revision}))
                 continue
 
             if client_data.get("type") == "spectator_snapshot":
@@ -693,8 +699,8 @@ def handle_client(conn, player_id):
                         events["reverse"].write_snapshot(snapshot, player_id, tick)
                         control = events["control"]
                         control.prune(players, time.monotonic())
-                        snapshot[player_id]["control"] = control.snapshot(
-                            session, player_id, tick, mode, lobby, players
+                        snapshot[player_id]["control"] = admin_access.snapshot(
+                            control, session, player_id, tick, mode, lobby, players
                         )
                 conn.sendall(protocol.dumps(snapshot))
                 continue
@@ -2385,8 +2391,8 @@ def handle_client(conn, player_id):
                 snapshot = copy.deepcopy(active_players)
                 events["reverse"].write_snapshot(snapshot, player_id, now_monotonic)
                 if player_id in snapshot:
-                    snapshot[player_id]["control"] = control.snapshot(
-                        session, player_id, time.monotonic(), mode, lobby, players
+                    snapshot[player_id]["control"] = admin_access.snapshot(
+                        control, session, player_id, time.monotonic(), mode, lobby, players
                     )
                 score_snapshot = {
                     match_id: events["kill_scores"].get(match_id, 0)
@@ -2577,7 +2583,7 @@ def handle_client(conn, player_id):
                 match_events[mode]["control"].leave(player_id)
                 match_events[mode]["reverse"].leave(player_id)
             if session.admin:
-                session.admin = False
+                admin_access.logout(player_id, (e["control"] for e in match_events.values()))
                 print(f"[관리자] {player_id} disconnected")
             players.pop(player_id, None)
             lobby.leave(player_id)
@@ -2617,26 +2623,36 @@ def get_leaderboard_snapshot():
 
 def main():
     global auth, tls_context
-    tls_context, auth = load_security(LOCAL_TLS_DIR)
+    profile = ONLINE_PROFILE or {}
+    local_bind = "127.0.0.1" if LOCAL_TLS_DIR is not None else "0.0.0.0"
+    bind_ip = os.getenv("SANS_BIND") or profile.get("host", local_bind)
+    port = int(os.getenv("SANS_PORT", profile.get("port", SERVER_PORT)))
+    # A public game profile must never start a plaintext or localhost-TLS server.
+    online = bool(profile) or (LOCAL_TLS_DIR is not None and bind_ip != local_bind)
+    tls_context, auth = load_security(LOCAL_TLS_DIR, online=online)
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    bind_ip = "127.0.0.1" if LOCAL_TLS_DIR is not None else "0.0.0.0"
-    port = int(os.getenv("SANS_PORT", SERVER_PORT))
     server.bind((bind_ip, port))
     server.listen()
-    advertised_ip = SERVER_IP
+    advertised_ip = profile.get("host", bind_ip if bind_ip != "0.0.0.0" else SERVER_IP)
     print(f"서버 시작: {advertised_ip}:{port} (수신 주소 {bind_ip})")
     print(f"TLS={bool(tls_context)} / 관리자 인증={auth.enabled}")
+    if not auth.normal:
+        print("일반 관리자 인증이 꺼져 있습니다. 서버에서 python AdminAuth.py로 admin.private.json을 생성하세요.")
+    if not auth.superuser:
+        print("최상위 관리자 인증이 꺼져 있습니다. 서버에서 python AdminAuth.py --super로 설정하세요.")
+    if bind_ip == "127.0.0.1":
+        print("로컬 전용 서버입니다. 다른 PC에서 접속하려면 README.md의 LAN 설정을 확인하세요.")
 
     print("[서버 켜짐] 클라이언트 연결을 기다리는 중...")
 
     try:
         leaderboard_api = LeaderboardHTTPServer(
-            (bind_ip, LEADERBOARD_PORT),
+            (local_bind, LEADERBOARD_PORT),
             None,
             get_leaderboard_snapshot,
         )
     except OSError as error:
-        print(f"[랭킹 API 시작 실패] {bind_ip}:{LEADERBOARD_PORT}: {error}")
+        print(f"[랭킹 API 시작 실패] {local_bind}:{LEADERBOARD_PORT}: {error}")
     else:
         threading.Thread(
             target=leaderboard_api.serve_forever,
@@ -2644,7 +2660,7 @@ def main():
         ).start()
         print(
             f"[랭킹 API] 읽기 전용 주소: "
-            f"http://{advertised_ip}:{LEADERBOARD_PORT}/api/leaderboard"
+            f"http://{SERVER_IP}:{LEADERBOARD_PORT}/api/leaderboard"
         )
 
     while True:

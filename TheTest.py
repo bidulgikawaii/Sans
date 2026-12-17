@@ -4296,10 +4296,11 @@ def handle_game_events(online):
         pygame.MOUSEBUTTONDOWN: handle_mouse_down,
         pygame.MOUSEBUTTONUP: handle_mouse_up,
     }
+    available = network.init_data.get("admin_available", False) and getattr(network.client, "secure", False)
+    if available and network.init_data.get("admin_version") != protocol.ADMIN_VERSION:
+        available = None
     for event in pygame.event.get():
-        if online and not settings_overlay_open and admin_panel.handle(
-            event, network.init_data.get("admin_available") and getattr(network.client, "secure", False)
-        ):
+        if online and not settings_overlay_open and admin_panel.handle(event, available):
             mouse_fire_hold = False
             continue
         if event.type == pygame.KEYDOWN and event.key == pygame.K_F1:
@@ -4552,7 +4553,7 @@ def GameFrame(practice_mode: bool = False):
         number for number in damage_numbers
         if now - number["started_at"] < number["lifetime"]
     ]
-    if (my_player.Hp > 0 and mouse_fire_hold and not admin_panel.panel_open
+    if (my_player.Hp > 0 and mouse_fire_hold and not (admin_panel.panel_open or admin_panel.manage_open)
             and weapon_state.config.automatic and weapon_state.can_fire()):
         fire_bullet()
 
@@ -4590,7 +4591,7 @@ def GameFrame(practice_mode: bool = False):
         my_player.Hp > 0
         and (now >= local_stun_until or isinstance(local_hook_pull, dict))
         and not self_destruct_arming
-        and (isinstance(local_hook_pull, dict) or not (admin_panel.open or admin_panel.panel_open))
+        and (isinstance(local_hook_pull, dict) or not (admin_panel.open or admin_panel.panel_open or admin_panel.manage_open))
     ):
         my_player.dash_duration = PLAYER_DASH_DURATION_MS + (
             KNIFE_DASH_DURATION_BONUS_MS
@@ -8467,7 +8468,7 @@ while running:
         knife_hitstop_frame = display.copy()
     online_view = ScreenState == "GameView" and not local_match and not settings_overlay_open
     hide_cursor = (online_view and admin_panel.blocked(pygame.time.get_ticks())
-                   and not (admin_panel.open or admin_panel.panel_open))
+                   and not (admin_panel.open or admin_panel.panel_open or admin_panel.manage_open))
     if hide_cursor and cursor_before_block is None:
         cursor_before_block = pygame.mouse.set_visible(False)
     elif not hide_cursor and cursor_before_block is not None:

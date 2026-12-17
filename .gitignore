@@ -4,7 +4,11 @@ __pycache__/
 .env
 .env.*
 admin.private.json
+admin.private.*.tmp
+/Admin-Release/
 network.local.json
+network.online.json
+/LAN-Release/
 *.key
 *.pem
 *.pfx

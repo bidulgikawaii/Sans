@@ -81,8 +81,10 @@ from FlagdownRewards import (
     update_flagdown_skill_rewards,
 )
 from FlagdownRounds import (
+    begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
+    flagdown_pick_reveal_remaining_ms,
     new_flagdown_series,
     resolve_flagdown_round,
     start_next_flagdown_round,
@@ -462,6 +464,18 @@ def handle_client(conn, player_id):
                                 & players.keys()
                             )
                             if (
+                                flagdown_series["phase"] == "reveal"
+                                and flagdown_pick_reveal_remaining_ms(
+                                    flagdown_series,
+                                    time.monotonic(),
+                                ) == 0
+                            ):
+                                reset_flagdown_round(
+                                    events,
+                                    flagdown_series,
+                                    time.monotonic(),
+                                )
+                            if (
                                 flagdown_series["phase"] == "result"
                                 and client_data.get("flagdown_continue") is True
                             ):
@@ -515,11 +529,17 @@ def handle_client(conn, player_id):
                                         flagdown_series["pick_ready_players"]
                                     )
                                 ):
-                                    reset_flagdown_round(
-                                        events,
-                                        flagdown_series,
-                                        time.monotonic(),
-                                    )
+                                    if flagdown_series["round_number"] == 1:
+                                        reset_flagdown_round(
+                                            events,
+                                            flagdown_series,
+                                            time.monotonic(),
+                                        )
+                                    else:
+                                        begin_flagdown_pick_reveal(
+                                            flagdown_series,
+                                            time.monotonic(),
+                                        )
                         visible_ids = lobby.visible_player_ids(player_id)
                         snapshot = copy.deepcopy({
                             visible_id: players[visible_id]
@@ -619,6 +639,12 @@ def handle_client(conn, player_id):
                                     "round_number"
                                 ]
                                 player["flagdown_phase"] = flagdown_series["phase"]
+                                player["flagdown_pick_reveal_remaining_ms"] = (
+                                    flagdown_pick_reveal_remaining_ms(
+                                        flagdown_series,
+                                        snapshot_now,
+                                    )
+                                )
                                 player["flagdown_remaining_ms"] = max(
                                     0,
                                     flagdown_series["round_duration_ms"]
@@ -1363,18 +1389,26 @@ def handle_client(conn, player_id):
             )
 
             lobby_state = lobby.status(player_id)
-            if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
+            if (
+                mode == GAME_MODE_FLAGDOWN
+                and lobby.started[mode]
+                and flagdown_series is not None
+                and flagdown_series.get("phase") == "pick"
+            ):
                 raw_loadout = client_data.get("skill_loadout", {})
                 if isinstance(raw_loadout, dict):
-                    flagdown_series["skill_loadouts"][player_id] = {
-                        slot: skill
-                        for slot, skill in raw_loadout.items()
-                        if slot in ("Q", "E", "T")
-                        and skill in FLAGDOWN_SKILL_NAMES
-                        and skill not in flagdown_series["banned_skills"].get(
-                            player_id, set()
-                        )
-                    }
+                    accepted_loadout = {}
+                    for slot in ("Q", "E", "T"):
+                        skill = raw_loadout.get(slot)
+                        if (
+                            skill in FLAGDOWN_SKILL_NAMES
+                            and skill not in flagdown_series["banned_skills"].get(
+                                player_id, set()
+                            )
+                            and skill not in accepted_loadout.values()
+                        ):
+                            accepted_loadout[slot] = skill
+                    flagdown_series["skill_loadouts"][player_id] = accepted_loadout
             zone_elapsed_ms = (
                 lobby_state.get("elapsed_ms", 0)
                 if lobby.zone_enabled_for(player_id)
@@ -2550,6 +2584,12 @@ def handle_client(conn, player_id):
                     )
                     player["flagdown_round_number"] = flagdown_series["round_number"]
                     player["flagdown_phase"] = flagdown_series["phase"]
+                    player["flagdown_pick_reveal_remaining_ms"] = (
+                        flagdown_pick_reveal_remaining_ms(
+                            flagdown_series,
+                            now_monotonic,
+                        )
+                    )
                     player["flagdown_round_elapsed_ms"] = round_elapsed_ms
                     player["flagdown_round_duration_ms"] = flagdown_series[
                         "round_duration_ms"

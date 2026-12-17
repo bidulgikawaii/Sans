@@ -1,11 +1,14 @@
 import unittest
 
 from Config import (
+    FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_ROUND_DURATION_MS,
 )
 from FlagdownRounds import (
+    begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
+    flagdown_pick_reveal_remaining_ms,
     new_flagdown_series,
     resolve_flagdown_round,
     start_next_flagdown_round,
@@ -33,6 +36,32 @@ class FlagdownRoundTests(unittest.TestCase):
         from Config import FLAGDOWN_DURATION_MS
 
         self.assertEqual(FLAGDOWN_DURATION_MS, FLAGDOWN_ROUND_DURATION_MS)
+
+    def test_next_round_waits_for_public_pick_reveal(self):
+        series = new_flagdown_series(0.0, ("blue", "red"))
+        start_next_flagdown_round(series, 0.0)
+        self.assertEqual(resolve_flagdown_round(series, {0: 100, 1: 0}, 1.0), "result")
+        begin_next_flagdown_pick(series)
+        series["skill_loadouts"] = {
+            "blue": {"Q": "와드", "E": "보호막", "T": "기절탄"},
+            "red": {"Q": "은신", "E": "지뢰", "T": "매의 눈"},
+        }
+
+        self.assertTrue(begin_flagdown_pick_reveal(series, 2.0))
+        self.assertEqual(series["phase"], "reveal")
+        self.assertEqual(
+            flagdown_pick_reveal_remaining_ms(series, 2.0),
+            FLAGDOWN_PICK_REVEAL_DURATION_MS,
+        )
+        self.assertFalse(start_next_flagdown_round(series, 4.999))
+        self.assertEqual(series["phase"], "reveal")
+        self.assertTrue(start_next_flagdown_round(series, 5.0))
+        self.assertEqual(series["phase"], "active")
+        self.assertEqual(series["used_skills"], {"blue": set(), "red": set()})
+        self.assertEqual(
+            series["skill_loadouts"]["blue"],
+            {"Q": "와드", "E": "보호막", "T": "기절탄"},
+        )
 
     def test_two_round_wins_complete_the_set(self):
         series = new_flagdown_series(0.0)

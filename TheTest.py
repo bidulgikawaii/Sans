@@ -2166,17 +2166,23 @@ def FlagdownPickView():
 
     display.fill((10, 17, 26))
     pygame.draw.rect(display, (24, 37, 49), (0, 0, ScreenX, 126))
+    is_revealing = flagdown_phase == "reveal"
     round_wins = own_snapshot.get("flagdown_round_wins", {})
     if not isinstance(round_wins, dict):
         round_wins = {}
     title = GuiFont.render(
-        f"플래그다운  ·  {flagdown_round_number}라운드 스킬 선택",
+        (
+            f"플래그다운  ·  {flagdown_round_number}라운드 픽 공개"
+            if is_revealing
+            else f"플래그다운  ·  {flagdown_round_number}라운드 스킬 선택"
+        ),
         True,
         (240, 240, 230),
     )
     display.blit(title, title.get_rect(center=(ScreenX // 2, 38)))
     score = KillFeedFont.render(
-        f"청팀 {round_wins.get(0, 0)}  :  {round_wins.get(1, 0)} 홍팀",
+        f"라운드 {flagdown_round_number}/{FLAGDOWN_MAX_ROUNDS}  ·  3:30  ·  "
+        f"청팀 {round_wins.get(0, 0)} : {round_wins.get(1, 0)} 홍팀",
         True,
         (195, 220, 235),
     )
@@ -2185,10 +2191,13 @@ def FlagdownPickView():
     loadouts = own_snapshot.get("flagdown_skill_loadouts", {})
     if not isinstance(loadouts, dict):
         loadouts = {}
+    own_team_id = own_snapshot.get("team_id")
     for team_id, team_label, color, left in (
         (0, "청팀 픽", (105, 190, 255), 48),
         (1, "홍팀 픽", (255, 130, 140), 1380),
     ):
+        if is_revealing:
+            team_label += " 공개"
         header = KillFeedFont.render(team_label, True, color)
         display.blit(header, (left, 260))
         team_roster = [
@@ -2205,41 +2214,79 @@ def FlagdownPickView():
             )
             display.blit(name_text, (left, row_y))
             player_loadout = loadouts.get(str(player_id), {})
-            pick_label = " / ".join(
-                f"{slot}: {skill}"
-                for slot, skill in sorted(player_loadout.items())
-            ) or "선택 중"
+            can_view_pick = is_revealing or team_id == own_team_id
+            pick_label = (
+                " / ".join(
+                    f"{slot}: {skill}"
+                    for slot, skill in sorted(player_loadout.items())
+                )
+                or "선택 중"
+            ) if can_view_pick else "상대 팀 선택 비공개"
             pick_text = KillFeedFont.render(pick_label[:28], True, (245, 245, 240))
             display.blit(pick_text, (left, row_y + 24))
-    draw_skill_inventory(display, pygame.mouse.get_pos(), True)
+    if is_revealing:
+        reveal_remaining = max(
+            0,
+            int(own_snapshot.get("flagdown_pick_reveal_remaining_ms", 0)),
+        )
+        reveal_elapsed = max(
+            0,
+            FLAGDOWN_PICK_REVEAL_DURATION_MS - reveal_remaining,
+        )
+        sweep_x = round(
+            ScreenX
+            * min(1.0, reveal_elapsed / FLAGDOWN_PICK_REVEAL_DURATION_MS)
+        )
+        sweep = pygame.Surface((ScreenX, ScreenY), pygame.SRCALPHA)
+        pygame.draw.rect(
+            sweep,
+            (100, 200, 255, 22),
+            (max(0, sweep_x - 70), 0, 140, ScreenY),
+        )
+        display.blit(sweep, (0, 0))
+        transition = GuiFont.render("슬로모션 전환 · 양 팀 픽 공개", True, (150, 220, 255))
+        display.blit(transition, transition.get_rect(center=(ScreenX // 2, 132)))
+        countdown = max(1, (reveal_remaining + 999) // 1000)
+        countdown_text = GuiFont.render(
+            f"{countdown}초 후 라운드 시작",
+            True,
+            (245, 230, 160),
+        )
+        display.blit(
+            countdown_text,
+            countdown_text.get_rect(center=(ScreenX // 2, ScreenY - 112)),
+        )
+    else:
+        draw_skill_inventory(display, pygame.mouse.get_pos(), True)
     for slot in quick_slots:
         slot.update(pygame.mouse.get_pos())
         slot.draw(display)
 
-    available_count = len(owned_skills.intersection(FLAGDOWN_SKILL_NAMES))
-    required_picks = min(3, available_count)
-    ready_count = int(own_snapshot.get("flagdown_pick_ready_count", 0))
-    player_count = int(own_snapshot.get("flagdown_pick_player_count", 0))
-    selected_count = len(loadout)
-    ready_rect = pygame.Rect(0, 0, 300, 64)
-    ready_rect.center = (ScreenX // 2, ScreenY - 112)
-    can_ready = selected_count >= required_picks and required_picks > 0
-    ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
-    if flagdown_pick_ready:
-        ready_color = (55, 105, 145)
-    pygame.draw.rect(display, ready_color, ready_rect, border_radius=6)
-    pygame.draw.rect(display, (205, 225, 230), ready_rect, 2, border_radius=6)
-    ready_label = (
-        "픽 확정 완료" if flagdown_pick_ready else "이 스킬로 준비"
-    )
-    ready_text = KillFeedFont.render(ready_label, True, (255, 255, 255))
-    display.blit(ready_text, ready_text.get_rect(center=ready_rect.center))
-    pick_hint = KillFeedFont.render(
-        f"보유 스킬 {required_picks}개를 Q / E / T 슬롯에 장착하세요. 준비 {ready_count}/{player_count}",
-        True,
-        (220, 225, 230),
-    )
-    display.blit(pick_hint, pick_hint.get_rect(center=(ScreenX // 2, ScreenY - 158)))
+    if not is_revealing:
+        available_count = len(owned_skills.intersection(FLAGDOWN_SKILL_NAMES))
+        required_picks = min(3, available_count)
+        ready_count = int(own_snapshot.get("flagdown_pick_ready_count", 0))
+        player_count = int(own_snapshot.get("flagdown_pick_player_count", 0))
+        selected_count = len(loadout)
+        ready_rect = pygame.Rect(0, 0, 300, 64)
+        ready_rect.center = (ScreenX // 2, ScreenY - 112)
+        can_ready = selected_count >= required_picks and required_picks > 0
+        ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
+        if flagdown_pick_ready:
+            ready_color = (55, 105, 145)
+        pygame.draw.rect(display, ready_color, ready_rect, border_radius=6)
+        pygame.draw.rect(display, (205, 225, 230), ready_rect, 2, border_radius=6)
+        ready_label = (
+            "픽 확정 완료" if flagdown_pick_ready else "이 스킬로 준비"
+        )
+        ready_text = KillFeedFont.render(ready_label, True, (255, 255, 255))
+        display.blit(ready_text, ready_text.get_rect(center=ready_rect.center))
+        pick_hint = KillFeedFont.render(
+            f"보유 스킬 {required_picks}개를 Q / E / T 슬롯에 장착하세요. 준비 {ready_count}/{player_count}",
+            True,
+            (220, 225, 230),
+        )
+        display.blit(pick_hint, pick_hint.get_rect(center=(ScreenX // 2, ScreenY - 158)))
 
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
@@ -2247,6 +2294,8 @@ def FlagdownPickView():
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 request_game_exit()
+            elif is_revealing:
+                continue
             elif event.key == pygame.K_SPACE:
                 if can_ready:
                     flagdown_pick_ready = not flagdown_pick_ready
@@ -2264,6 +2313,8 @@ def FlagdownPickView():
                     elif skill_name:
                         system_message = "이미 다른 슬롯에 장착한 스킬입니다."
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if is_revealing:
+                continue
             if ready_rect.collidepoint(event.pos):
                 if can_ready:
                     flagdown_pick_ready = not flagdown_pick_ready

@@ -4,6 +4,7 @@ import math
 
 from Config import (
     FLAGDOWN_MAX_ROUNDS,
+    FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_ROUND_DURATION_MS,
     FLAGDOWN_SET_WINS_REQUIRED,
 )
@@ -15,6 +16,7 @@ def new_flagdown_series(started_at, player_ids=()):
         "phase": "pick",
         "round_started_at": None,
         "round_duration_ms": FLAGDOWN_ROUND_DURATION_MS,
+        "pick_reveal_started_at": None,
         "round_wins": {0: 0, 1: 0},
         "round_results": [],
         "used_skills": {player_id: set() for player_id in player_ids},
@@ -75,15 +77,36 @@ def resolve_flagdown_round(series, progress, now):
 
 
 def start_next_flagdown_round(series, now):
-    if series.get("phase") != "pick":
+    phase = series.get("phase")
+    if phase == "reveal":
+        if flagdown_pick_reveal_remaining_ms(series, now) > 0:
+            return False
+    elif phase != "pick":
         return False
     series["phase"] = "active"
     series["round_started_at"] = now
+    series["pick_reveal_started_at"] = None
     series["pick_ready_players"].clear()
     series["used_skills"] = {
         player_id: set() for player_id in series.get("used_skills", {})
     }
     return True
+
+
+def begin_flagdown_pick_reveal(series, now):
+    if series.get("phase") != "pick":
+        return False
+    series["phase"] = "reveal"
+    series["pick_reveal_started_at"] = now
+    return True
+
+
+def flagdown_pick_reveal_remaining_ms(series, now):
+    started_at = series.get("pick_reveal_started_at")
+    if series.get("phase") != "reveal" or started_at is None:
+        return 0
+    elapsed_ms = max(0, round((now - started_at) * 1000))
+    return max(0, FLAGDOWN_PICK_REVEAL_DURATION_MS - elapsed_ms)
 
 
 def begin_next_flagdown_pick(series):
@@ -93,6 +116,7 @@ def begin_next_flagdown_pick(series):
     series["round_duration_ms"] = FLAGDOWN_ROUND_DURATION_MS
     series["phase"] = "pick"
     series["round_started_at"] = None
+    series["pick_reveal_started_at"] = None
     series["skill_loadouts"] = {}
     series["pick_ready_players"].clear()
     series["result_ready_players"].clear()

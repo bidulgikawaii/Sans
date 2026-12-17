@@ -3,6 +3,7 @@ import time
 import pygame
 from FontAssets import get_game_font
 from Config import (
+    REVERSE_DURATION_MS, REVERSE_PROJECTILE_RADIUS,
     TELEPORT_COOLDOWN_MS,
     SPIRIT_TRIAL_CLONE_BLINK_START_MS,
     SPIRIT_TRIAL_CLONE_LIFETIME_MS,
@@ -705,6 +706,63 @@ def draw_stun_effect(surface, center_x, center_y, zoom, now):
         pygame.draw.lines(surface, (225, 255, 255), False, points, max(1, round(1.5 * zoom)))
 
 
+def draw_reverse_shot(surface, center, dx, dy, zoom):
+    """일반 총알과 구별되는 자홍색 이중 화살촉과 꼬리."""
+    here = pygame.Vector2(center)
+    forward = pygame.Vector2(dx, dy) * REVERSE_PROJECTILE_RADIUS * zoom
+    side = pygame.Vector2(-forward.y, forward.x)
+    for offset, color, width in (
+        (1.6, (119, 40, 186), 5), (0.8, (255, 72, 208), 5), (0, (255, 236, 251), 3)
+    ):
+        tip = here + forward * (1 - offset)
+        tail = tip - forward * 1.15
+        pygame.draw.lines(surface, color, False, [tail + side, tip, tail - side],
+                          max(2, round(width * zoom)))
+
+
+def draw_reverse_effect(surface, center, zoom, now, remaining):
+    if remaining <= 0:
+        return
+    center = pygame.Vector2(center)
+    age = max(0, REVERSE_DURATION_MS - remaining)
+    if age < 350:
+        pygame.draw.circle(surface, (255, 190, 241), center,
+                           round((22 + 50 * age / 350) * zoom), max(1, 5 - age // 75))
+    for sign in (-1, 1):
+        radial = pygame.Vector2(1, 0).rotate(now * 0.22) * sign
+        tangent = pygame.Vector2(-radial.y, radial.x)
+        tip = center + radial * (42 * zoom)
+        pygame.draw.lines(surface, (255, 96, 219), False, [
+            tip - (radial + tangent) * 9 * zoom, tip, tip + (radial - tangent) * 9 * zoom,
+        ], 4)
+        for i in range(1, 8):
+            point = center + radial.rotate(-i * 9) * (42 * zoom)
+            pygame.draw.circle(surface, (226, 112, 255), point, max(1, 4 - i // 2))
+
+
+def draw_reverse_icon(surface, center, scale=1):
+    for direction in (-1, 1):
+        x, y = center[0], center[1] + 5 * direction * scale
+        tip = x + direction * 12 * scale
+        base = x + direction * 6 * scale
+        color = (255, 147, 229) if direction == 1 else (255, 230, 252)
+        pygame.draw.line(surface, color, (x - direction * 10 * scale, y), (tip, y), 3 * scale)
+        pygame.draw.lines(surface, color, False,
+                          [(base, y - 5 * scale), (tip, y), (base, y + 5 * scale)], 3 * scale)
+
+
+def draw_reverse_hud(surface, font, remaining, bottom):
+    if remaining <= 0:
+        return
+    label = font.render(f"이동 반전  {math.ceil(remaining / 100) / 10:.1f}초", True, (255, 234, 251))
+    rect = pygame.Rect(0, 0, label.get_width() + 68, label.get_height() + 18)
+    rect.midbottom = (surface.get_width() // 2, bottom)
+    pygame.draw.rect(surface, (46, 13, 57), rect, border_radius=9)
+    pygame.draw.rect(surface, (255, 107, 213), rect, 2, border_radius=9)
+    draw_reverse_icon(surface, (rect.x + 26, rect.centery))
+    surface.blit(label, (rect.x + 48, rect.y + 9))
+
+
 def draw_stun_bolt(surface, center_x, center_y, angle, zoom, now, frames):
     """코멧 프레임 애니메이션을 기절탄의 발광 효과로 표시합니다."""
     if not frames:
@@ -724,7 +782,7 @@ def draw_stun_bolt(surface, center_x, center_y, angle, zoom, now, frames):
 
 def draw_linked_clone(
     surface, clone, player_image, camera_x, camera_y, zoom, now,
-    linked_player=None,
+    linked_player=None, *, show_hud=True,
 ):
     """연결된 플레이어 위치로 이어지는 분신과 체력 막대를 그립니다."""
     clone_x = float(clone["x"])
@@ -751,6 +809,8 @@ def draw_linked_clone(
     if sprite_rect.colliderect(surface.get_rect()):
         surface.blit(sprite, sprite_rect)
         pygame.draw.rect(surface, (130, 225, 255), sprite_rect, max(1, round(2 * zoom)))
+        if not show_hud:
+            return
         bar_width = max(24, round(54 * zoom))
         bar_height = max(3, round(5 * zoom))
         bar_rect = pygame.Rect(
@@ -897,7 +957,7 @@ def draw_damage_numbers(surface, damage_numbers, camera_x, camera_y, zoom, font,
         surface.blit(text, text.get_rect(center=(round(screen_x), round(screen_y))))
 
 
-def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now):
+def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now, *, show_hud=True):
     x = round((supply["x"] - camera_x) * zoom)
     y = round((supply["y"] - camera_y) * zoom)
     color = colors[supply["type"]]
@@ -922,13 +982,14 @@ def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now):
             (x, beam_y),
             max(3, round(6 * zoom)),
         )
-        warning_label = (
-            "유니크 보급품 낙하"
-            if supply["type"] == "special_weapon"
-            else "보급품 낙하"
-        )
-        label = get_game_font(26).render(warning_label, True, (255, 240, 150))
-        surface.blit(label, label.get_rect(center=(x, max(18, y - round(165 * zoom)))))
+        if show_hud:
+            warning_label = (
+                "유니크 보급품 낙하"
+                if supply["type"] == "special_weapon"
+                else "보급품 낙하"
+            )
+            label = get_game_font(26).render(warning_label, True, (255, 240, 150))
+            surface.blit(label, label.get_rect(center=(x, max(18, y - round(165 * zoom)))))
     box = pygame.Rect(0, 0, max(22, round(36 * zoom)), max(18, round(28 * zoom)))
     box.center = (x, y)
     pygame.draw.rect(surface, (35, 35, 45), box, border_radius=4)
@@ -941,7 +1002,7 @@ def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now):
         "skill": "S",
     }
     label_text = labels.get(supply["type"])
-    if label_text:
+    if show_hud and label_text:
         label = get_game_font(max(12, round(18 * zoom))).render(
             label_text,
             True,

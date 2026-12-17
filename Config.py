@@ -1,6 +1,9 @@
 
 """게임에서 여러 모듈이 공유하는 변경 가능한 기본 설정."""
 
+import json as _json
+from pathlib import Path as _Path
+
 # 시간 제한은 이름에 단위가 따로 적혀 있지 않으면 밀리초로 공유합니다.
 # 네트워크
 SERVER_IP = "10.16.20.103"
@@ -8,6 +11,17 @@ SERVER_IP_FALLBACK = "127.0.0.1"
 ServerIp2 = SERVER_IP_FALLBACK
 SERVER_PORT = 5555
 LEADERBOARD_PORT = 5556
+
+# 로컬 TLS 설정을 둔 PC에서만 게임과 랭킹 서버를 루프백으로 제한합니다.
+LOCAL_TLS_DIR = None
+_local_config = _Path("network.local.json")
+if _local_config.is_file():
+    _local = _json.loads(_local_config.read_text(encoding="utf-8-sig"))
+    LOCAL_TLS_DIR = _Path(_local["tls_dir"])
+    SERVER_IP = "127.0.0.1"
+    SERVER_PORT = int(_local.get("port", SERVER_PORT))
+    LEADERBOARD_PORT = int(_local.get("leaderboard_port", LEADERBOARD_PORT))
+
 NETWORK_BUFFER_SIZE = 4096
 SERVER_SEED = 12345
 MAX_PLAYERS = 12
@@ -47,6 +61,7 @@ FLAGDOWN_SKILL_NAMES = (
     "매의 눈",
     "와드",
     "영혼탄환",
+    "그랩",
     "보호막",
     "은신",
     "기절탄",
@@ -151,6 +166,22 @@ SUICIDE_DAMAGE = 180
 SUICIDE_COOLDOWN_MS = 35000
 STUN_DURATION_MS = 2500
 STUN_BULLET_SPEED = 45.0
+REVERSE_MOVEMENT = "REVERSE_MOVEMENT"
+REVERSE_SKILL_NAME = "반전탄"
+REVERSE_COOLDOWN_MS = 25_000
+REVERSE_DURATION_MS = 5_000
+REVERSE_PROJECTILE_SPEED = 720.0  # 월드 픽셀/초
+REVERSE_PROJECTILE_RADIUS = 10
+REVERSE_MAX_RANGE = 960.0
+GRAB_COOLDOWN_MS = 20_000
+GRAB_MAX_RANGE = 800.0
+GRAB_PROJECTILE_SPEED = 1200.0
+GRAB_COLLISION_RADIUS = 14.0
+GRAB_COLLISION_STEP = 2.0
+GRAB_RETRACT_SPEED = 1200.0
+GRAB_PULL_SPEED = 850.0
+GRAB_STOP_DISTANCE = 92.0
+GRAB_MAX_PULL_DURATION_MS = 2000
 MAGNETIC_ZONE_FINAL_RATIO = 0.12
 HASTE_DURATION_MS = 5000
 VISION_DURATION_MS = 3000

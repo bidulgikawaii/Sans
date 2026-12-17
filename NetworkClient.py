@@ -1,6 +1,8 @@
 """게임 클라이언트의 서버 연결과 오프라인 대체 상태를 관리합니다."""
 
-import pickle
+import os
+import ssl
+import NetworkProtocol as protocol
 import random
 import socket
 import uuid
@@ -8,6 +10,7 @@ from dataclasses import dataclass, field
 
 from Config import (
     GAME_MODE_NORMAL,
+    LOCAL_TLS_DIR,
     MAX_PLAYERS,
     NETWORK_BUFFER_SIZE,
     SERVER_IP,
@@ -38,8 +41,8 @@ class OfflineClient:
             return b""
         if not self.initialized:
             self.initialized = True
-            return pickle.dumps({"init_id": self.player_id, "seed": SERVER_SEED})
-        return pickle.dumps({})
+            return protocol.dumps({"init_id": self.player_id, "seed": SERVER_SEED})
+        return protocol.dumps({})
 
     def close(self):
         return None
@@ -65,12 +68,20 @@ class NetworkState:
 def connect_to_server(allow_offline=True):
     """설정된 주소 순서대로 연결하고, 실패하면 오프라인 클라이언트를 반환합니다."""
     last_error = None
-    for host in (SERVER_IP, SERVER_IP_FALLBACK):
+    cafile = os.getenv("SANS_TLS_CA")
+    if LOCAL_TLS_DIR is not None and not cafile and os.getenv("SANS_TLS") != "1":
+        cafile = LOCAL_TLS_DIR / "localhost.pem"
+    use_tls = cafile or os.getenv("SANS_TLS") == "1"
+    context = ssl.create_default_context(cafile=cafile or None) if use_tls else None
+    hosts = (os.environ["SANS_HOST"],) if os.getenv("SANS_HOST") else dict.fromkeys((SERVER_IP, SERVER_IP_FALLBACK))
+    for host in hosts:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         client_socket.settimeout(2.0)
         try:
-            client_socket.connect((host, SERVER_PORT))
-            client_socket.settimeout(None)
+            client_socket.connect((host, int(os.getenv("SANS_PORT", SERVER_PORT))))
+            if context:
+                client_socket = context.wrap_socket(client_socket, server_hostname=host)
+            client_socket.settimeout(10.0)
             return FramedSocket(client_socket)
         except (OSError, socket.timeout) as exc:
             last_error = exc
@@ -82,7 +93,15 @@ def connect_to_server(allow_offline=True):
 
 
 network = NetworkState(connect_to_server())
-network.init_data = pickle.loads(network.client.recv(1024))
+try:
+    network.init_data = protocol.loads(network.client.recv(1024))
+    if not network.init_data.get("init_id"):
+        raise ValueError
+except (OSError, ValueError):
+    network.client.close()
+    print("서버 연결 또는 버전을 확인하세요. 로컬 모드로 실행합니다.")
+    network.client = OfflineClient()
+    network.init_data = protocol.loads(network.client.recv(1024))
 network.player_id = network.init_data["init_id"]
 print(f"내 아이디: {network.player_id} 입니다.")
 
@@ -110,7 +129,7 @@ def reconnect_to_server():
 
     try:
         client = connect_to_server(allow_offline=False)
-        init_data = pickle.loads(client.recv(NETWORK_BUFFER_SIZE))
+        init_data = protocol.loads(client.recv(NETWORK_BUFFER_SIZE))
         if not isinstance(init_data, dict) or not init_data.get("init_id"):
             client.close()
             return False
@@ -126,5 +145,5 @@ def reconnect_to_server():
         }
         network.last_lobby_request_at = 0
         return True
-    except (OSError, EOFError, pickle.PickleError, KeyError, TypeError, ValueError):
+    except (OSError, EOFError, KeyError, TypeError, ValueError):
         return False

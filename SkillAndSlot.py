@@ -112,17 +112,31 @@ class SkillWindowItem:
         self.is_hovering = False
         self.is_selected = False
         self._icon_surface = None
+        self._hover_progress = 0.0
+        self._hover_updated_at = pygame.time.get_ticks()
 
     def update(self, mouse_pos):
         self.is_hovering = self.rect.collidepoint(mouse_pos)
+        now = pygame.time.get_ticks()
+        elapsed = min(50, max(0, now - self._hover_updated_at))
+        self._hover_updated_at = now
+        target = 1.0 if self.is_hovering and self.is_owned else 0.0
+        self._hover_progress += (target - self._hover_progress) * min(
+            1.0, elapsed / 90
+        )
 
     def draw(self, surface):
         skill = SKILL_BOOK[self.skill_name]
         self.is_selected = self.skill_name == _ui_state.selected_skill
-        border_color = (255, 220, 100) if self.is_selected else (
-            (255, 255, 0) if self.is_hovering and self.is_owned else BLACK
+        hover = self._hover_progress
+        border_color = (
+            (255, 220, 100)
+            if self.is_selected
+            else tuple(round(channel * hover) for channel in (255, 235, 125))
+            if hover
+            else BLACK
         )
-        border_width = 3 if self.is_hovering or self.is_selected else 2
+        border_width = 2 + round(2 * hover) if hover else 2
         if self._icon_surface is None:
             icon_surface = pygame.Surface(self.rect.size, pygame.SRCALPHA)
             if _ui_state.skill_slot_image:
@@ -143,7 +157,7 @@ class SkillWindowItem:
             self._icon_surface = icon_surface
         self._icon_surface.set_alpha(255 if self.is_owned else INVENTORY_ITEM_ALPHA)
         surface.blit(self._icon_surface, self.rect)
-        
+
         pygame.draw.rect(surface, border_color, self.rect, border_width, border_radius=5)
 
 
@@ -153,14 +167,27 @@ class QuickSlot:
         self.key_name = key_name
         self.assigned_skill = None
         self.is_hovering = False
+        self._hover_progress = 0.0
+        self._hover_updated_at = pygame.time.get_ticks()
         self.equip_particles = []
 
     def update(self, mouse_pos):
         self.is_hovering = self.rect.collidepoint(mouse_pos)
+        now = pygame.time.get_ticks()
+        elapsed = min(50, max(0, now - self._hover_updated_at))
+        self._hover_updated_at = now
+        target = 1.0 if self.is_hovering else 0.0
+        self._hover_progress += (target - self._hover_progress) * min(
+            1.0, elapsed / 90
+        )
 
     def draw(self, surface):
-        border_color = (255, 255, 100) if self.is_hovering else WHITE
-        border_width = 3 if self.is_hovering else 2
+        hover = self._hover_progress
+        border_color = tuple(
+            round(base + (highlight - base) * hover)
+            for base, highlight in zip(WHITE, (255, 240, 130))
+        )
+        border_width = 2 + round(2 * hover)
         if _ui_state.quick_slot_image:
             surface.blit(_ui_state.quick_slot_image, self.rect)
         else:
@@ -352,6 +379,14 @@ def draw_skill_panel(surface):
         surface.blit(_ui_state.skill_panel_image, SKILL_PANEL_RECT)
     else:
         pygame.draw.rect(surface, (30, 30, 50), SKILL_PANEL_RECT, border_radius=10)
+
+
+def flagdown_pick_control_rects(screen_width, screen_height):
+    hint_rect = pygame.Rect(0, 0, 1000, 28)
+    hint_rect.center = (screen_width // 2, screen_height - 365)
+    ready_rect = pygame.Rect(0, 0, 300, 64)
+    ready_rect.center = (screen_width // 2, screen_height - 302)
+    return hint_rect, ready_rect
 
 
 def draw_skill_inventory(surface, mouse_pos, is_open):

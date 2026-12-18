@@ -739,6 +739,9 @@ flagdown_phase = "active"
 flagdown_banned_skills = set()
 flagdown_round_used_skills = set()
 flagdown_pick_ready = False
+flagdown_pick_view_started_at = None
+flagdown_pick_transition_out_started_at = None
+flagdown_pick_fade_surface = None
 flagdown_continue_requested = False
 flagdown_reward_notice = ""
 flagdown_reward_notice_until = 0
@@ -2125,7 +2128,13 @@ def _clear_flagdown_round_visuals():
 
 def FlagdownPickView():
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
+    global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
+    global flagdown_pick_fade_surface
     global game_start_banner_until, inventory_open
+    is_transitioning_out = False
+    transition_out_elapsed = 0
+    if flagdown_pick_view_started_at is None:
+        flagdown_pick_view_started_at = pygame.time.get_ticks()
     loadout = {
         slot.key_name: slot.assigned_skill
         for slot in quick_slots
@@ -2138,28 +2147,41 @@ def FlagdownPickView():
     if own_snapshot:
         _sync_flagdown_skill_bans(own_snapshot)
         if own_snapshot.get("match_draw"):
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
             show_draw()
             return
         winners = own_snapshot.get("winner_ids", [])
         if winners:
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
             if str(network.player_id) in {str(winner_id) for winner_id in winners}:
                 show_victory()
             else:
                 show_defeat()
             return
         if flagdown_phase == "active":
-            flagdown_pick_ready = False
-            flagdown_continue_requested = False
-            _clear_flagdown_round_visuals()
-            my_player.X = own_snapshot.get("posX", my_player.X)
-            my_player.Y = own_snapshot.get("posY", my_player.Y)
-            my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
-            my_player._update_hitboxes()
-            my_player.Hp = own_snapshot.get("hp", my_player.Hp)
-            game_start_banner_until = pygame.time.get_ticks() + 1500
-            ScreenState = "GameView"
-            return
+            if flagdown_pick_transition_out_started_at is None:
+                flagdown_pick_transition_out_started_at = pygame.time.get_ticks()
+            transition_out_elapsed = max(
+                0,
+                pygame.time.get_ticks() - flagdown_pick_transition_out_started_at,
+            )
+            is_transitioning_out = True
+            if transition_out_elapsed >= 180:
+                flagdown_pick_ready = False
+                flagdown_continue_requested = False
+                _clear_flagdown_round_visuals()
+                my_player.X = own_snapshot.get("posX", my_player.X)
+                my_player.Y = own_snapshot.get("posY", my_player.Y)
+                my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
+                my_player._update_hitboxes()
+                my_player.Hp = own_snapshot.get("hp", my_player.Hp)
+                game_start_banner_until = pygame.time.get_ticks() + 1500
+                ScreenState = "GameView"
         if flagdown_phase == "result":
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
             flagdown_pick_ready = False
             ScreenState = "FlagdownRoundResult"
             return
@@ -2257,10 +2279,12 @@ def FlagdownPickView():
             countdown_text.get_rect(center=(ScreenX // 2, ScreenY - 112)),
         )
     else:
-        draw_skill_inventory(display, pygame.mouse.get_pos(), True)
+        hovered_skill = draw_skill_inventory(display, pygame.mouse.get_pos(), True)
     for slot in quick_slots:
         slot.update(pygame.mouse.get_pos())
         slot.draw(display)
+    if not is_revealing:
+        draw_skill_tooltip(display, pygame.mouse.get_pos(), hovered_skill)
 
     if not is_revealing:
         available_count = len(owned_skills.intersection(FLAGDOWN_SKILL_NAMES))
@@ -2268,14 +2292,24 @@ def FlagdownPickView():
         ready_count = int(own_snapshot.get("flagdown_pick_ready_count", 0))
         player_count = int(own_snapshot.get("flagdown_pick_player_count", 0))
         selected_count = len(loadout)
-        ready_rect = pygame.Rect(0, 0, 300, 64)
-        ready_rect.center = (ScreenX // 2, ScreenY - 112)
+        pick_hint_rect, ready_rect = flagdown_pick_control_rects(ScreenX, ScreenY)
         can_ready = selected_count >= required_picks and required_picks > 0
         ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
         if flagdown_pick_ready:
             ready_color = (55, 105, 145)
+        ready_hover = ready_rect.collidepoint(pygame.mouse.get_pos())
+        hover_pulse = (
+            0.12 + 0.08 * (0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 150))
+            if ready_hover
+            else 0
+        )
+        ready_color = tuple(
+            round(channel + (255 - channel) * hover_pulse)
+            for channel in ready_color
+        )
         pygame.draw.rect(display, ready_color, ready_rect, border_radius=6)
-        pygame.draw.rect(display, (205, 225, 230), ready_rect, 2, border_radius=6)
+        ready_border = (255, 245, 185) if ready_hover else (205, 225, 230)
+        pygame.draw.rect(display, ready_border, ready_rect, 2, border_radius=6)
         ready_label = (
             "픽 확정 완료" if flagdown_pick_ready else "이 스킬로 준비"
         )
@@ -2286,7 +2320,7 @@ def FlagdownPickView():
             True,
             (220, 225, 230),
         )
-        display.blit(pick_hint, pick_hint.get_rect(center=(ScreenX // 2, ScreenY - 158)))
+        display.blit(pick_hint, pick_hint.get_rect(center=pick_hint_rect.center))
 
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
@@ -2294,7 +2328,7 @@ def FlagdownPickView():
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 request_game_exit()
-            elif is_revealing:
+            elif is_revealing or is_transitioning_out:
                 continue
             elif event.key == pygame.K_SPACE:
                 if can_ready:
@@ -2313,7 +2347,7 @@ def FlagdownPickView():
                     elif skill_name:
                         system_message = "이미 다른 슬롯에 장착한 스킬입니다."
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            if is_revealing:
+            if is_revealing or is_transitioning_out:
                 continue
             if ready_rect.collidepoint(event.pos):
                 if can_ready:
@@ -2328,9 +2362,36 @@ def FlagdownPickView():
             elif select_skill_at(event.pos):
                 flagdown_pick_ready = False
 
+    fade_elapsed = max(0, pygame.time.get_ticks() - flagdown_pick_view_started_at)
+    fade_progress = min(1.0, fade_elapsed / 420)
+    fade_progress = fade_progress * fade_progress * (3 - 2 * fade_progress)
+    fade_alpha = round(220 * (1 - fade_progress))
+    if fade_alpha:
+        if (
+            flagdown_pick_fade_surface is None
+            or flagdown_pick_fade_surface.get_size() != display.get_size()
+        ):
+            flagdown_pick_fade_surface = pygame.Surface(
+                display.get_size(), pygame.SRCALPHA
+            )
+        flagdown_pick_fade_surface.fill((5, 9, 18, fade_alpha))
+        display.blit(flagdown_pick_fade_surface, (0, 0))
+    if is_transitioning_out:
+        transition_progress = min(1.0, transition_out_elapsed / 180)
+        transition_progress = transition_progress * transition_progress * (
+            3 - 2 * transition_progress
+        )
+        transition_alpha = round(255 * transition_progress)
+        flagdown_pick_fade_surface.fill((5, 9, 18, transition_alpha))
+        display.blit(flagdown_pick_fade_surface, (0, 0))
+        if ScreenState == "GameView":
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+
 
 def FlagdownRoundResultView():
     global ScreenState, flagdown_continue_requested, flagdown_pick_ready
+    global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
     own_snapshot = _request_flagdown_series_snapshot({
         "flagdown_continue": flagdown_continue_requested,
     })
@@ -2349,6 +2410,8 @@ def FlagdownRoundResultView():
         if own_snapshot.get("flagdown_phase") == "pick":
             flagdown_continue_requested = False
             flagdown_pick_ready = False
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
             _clear_flagdown_round_visuals()
             for slot in quick_slots:
                 slot.assigned_skill = None

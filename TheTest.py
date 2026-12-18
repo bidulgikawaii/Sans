@@ -108,6 +108,7 @@ from GoldenRevolverEffects import (
     GOLDEN_BULLET_FIRE_INTERVAL_MS,
     GOLDEN_SEQUENCE_DURATION_MS,
     GOLDEN_SUNSET_DURATION_MS,
+    create_golden_sunset_overlay,
     golden_camera_focus,
     golden_bullet_path_intersects_rect,
     golden_revolver_sunset_start_for_event,
@@ -372,12 +373,11 @@ def _draw_golden_fullscreen_effect(surface, now, started_at):
     ):
         return
 
-    gray_overlay = golden_screen_effect_cache.get("gray_overlay")
-    if gray_overlay is None or gray_overlay.get_size() != surface.get_size():
-        gray_overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-        gray_overlay.fill((112, 116, 122, 145))
-        golden_screen_effect_cache["gray_overlay"] = gray_overlay
-    surface.blit(gray_overlay, (0, 0))
+    sunset_overlay = golden_screen_effect_cache.get("sunset_overlay")
+    if sunset_overlay is None or sunset_overlay.get_size() != surface.get_size():
+        sunset_overlay = create_golden_sunset_overlay(surface.get_size())
+        golden_screen_effect_cache["sunset_overlay"] = sunset_overlay
+    surface.blit(sunset_overlay, (0, 0))
 
     if golden_screen_effect_frames:
         frame_index = min(

@@ -53,6 +53,8 @@ from GameRendering import (
     draw_ammo_status,
     draw_health_bar,
     draw_animated_countdown,
+    draw_game_start_cinematic,
+    draw_death_overlay,
     HealthBarAnimation,
     draw_local_aim_ray,
     draw_player_hitboxes,
@@ -779,6 +781,8 @@ result_started_at = 0
 lobby_notice = ""
 lobby_notice_until = 0
 game_start_banner_until = 0
+game_start_banner_started_at = 0
+game_start_banner_duration_ms = 2000
 show_hitboxes = True
 coordinate_overlay_enabled = False
 local_stun_until = 0
@@ -1279,7 +1283,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global hurt_flash_started_at, shield_hp, shield_token
     global bush_entered_at, next_bush_leaf_at
     global weapon_fire_until, weapon_smoke_until, aim_lock_until, aim_locked_pos
-    global game_start_banner_until
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms
     global vision_shape_override, vision_shape_index, inventory_open, healing_inventory_open
     global healing_item_count, mouse_fire_hold, last_healing_item_used_at
     global last_processed_flagdown_reward_id
@@ -1401,6 +1406,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     respawn_ms_remaining = 0
     send_data["kill_count"] = 0
     game_start_banner_until = 0
+    game_start_banner_started_at = 0
+    game_start_banner_duration_ms = 2000
     settings_overlay_open = False
     settings_key_waiting = None
     settings_dragging = None
@@ -1644,7 +1651,8 @@ def begin_lobby_join(mode, ready_on_join=False):
 
 def start_practice_match():
     global ScreenState, selected_game_mode, debug_mode, local_match
-    global game_start_banner_until, active_world_weather
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, active_world_weather
     selected_game_mode = GAME_MODE_DEBUG
     reset_match_state(regenerate_world=True, independent_world=True)
     debug_mode = True
@@ -1658,7 +1666,9 @@ def start_practice_match():
     active_world_weather = "rain"
     owned_skills.update(SKILL_BOOK)
     refresh_skill_inventory()
-    game_start_banner_until = pygame.time.get_ticks() + 2000
+    game_start_banner_started_at = pygame.time.get_ticks()
+    game_start_banner_duration_ms = 2000
+    game_start_banner_until = game_start_banner_started_at + game_start_banner_duration_ms
     ScreenState = "PracticeView"
 
 
@@ -1730,7 +1740,8 @@ def NameInputView():
 
 
 def LoadingView():
-    global running, ScreenState, game_start_banner_until, debug_mode
+    global running, ScreenState, game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, debug_mode
     global local_match, selected_game_mode
     global ready_on_lobby_join, active_world_weather
     global MagneticZoneState
@@ -1873,7 +1884,11 @@ def LoadingView():
             flagdown_continue_requested = False
             ScreenState = "FlagdownPickView"
         else:
-            game_start_banner_until = pygame.time.get_ticks() + 2000
+            game_start_banner_started_at = pygame.time.get_ticks()
+            game_start_banner_duration_ms = 2000
+            game_start_banner_until = (
+                game_start_banner_started_at + game_start_banner_duration_ms
+            )
             ScreenState = "GameView"
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
@@ -2130,7 +2145,8 @@ def FlagdownPickView():
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
     global flagdown_pick_fade_surface
-    global game_start_banner_until, inventory_open
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, inventory_open
     is_transitioning_out = False
     transition_out_elapsed = 0
     if flagdown_pick_view_started_at is None:
@@ -2177,7 +2193,11 @@ def FlagdownPickView():
                 my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
                 my_player._update_hitboxes()
                 my_player.Hp = own_snapshot.get("hp", my_player.Hp)
-                game_start_banner_until = pygame.time.get_ticks() + 1500
+                game_start_banner_started_at = pygame.time.get_ticks()
+                game_start_banner_duration_ms = 1500
+                game_start_banner_until = (
+                    game_start_banner_started_at + game_start_banner_duration_ms
+                )
                 ScreenState = "GameView"
         if flagdown_phase == "result":
             flagdown_pick_view_started_at = None
@@ -8282,9 +8302,12 @@ def GameFrame(practice_mode: bool = False):
                 respawn_text.get_rect(center=respawn_panel_rect.center),
             )
     if game_start_banner_until > now:
-        remaining = game_start_banner_until - now
-        game_start_banner.set_alpha(min(255, max(0, remaining * 2)))
-        display.blit(game_start_banner, game_start_banner.get_rect(center=(ScreenX // 2, 150)))
+        draw_game_start_cinematic(
+            display,
+            game_start_banner,
+            now - game_start_banner_started_at,
+            game_start_banner_duration_ms,
+        )
     unique_warning = next(
         (
             supply for supply in supply_drops
@@ -8660,6 +8683,10 @@ def GameFrame(practice_mode: bool = False):
         )
     # ------------------ [그리기 끝] ------------------
     _draw_golden_fullscreen_effect(display, now, golden_sunset_started_at)
+    if my_player.Hp <= 0 and (
+        respawning_mode or (is_practice_mode and practice_respawn_at > 0)
+    ):
+        draw_death_overlay(display, BannerFont, now)
 
 
 def GameView():

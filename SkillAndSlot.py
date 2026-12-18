@@ -114,6 +114,10 @@ class SkillWindowItem:
         self._icon_surface = None
         self._hover_progress = 0.0
         self._hover_updated_at = pygame.time.get_ticks()
+        self._selection_progress = 0.0
+        self._selection_glow = pygame.Surface(
+            (self.rect.width + 16, self.rect.height + 16), pygame.SRCALPHA
+        )
 
     def update(self, mouse_pos):
         self.is_hovering = self.rect.collidepoint(mouse_pos)
@@ -124,11 +128,35 @@ class SkillWindowItem:
         self._hover_progress += (target - self._hover_progress) * min(
             1.0, elapsed / 90
         )
+        selected = self.skill_name == _ui_state.selected_skill
+        selection_target = 1.0 if selected else 0.0
+        self._selection_progress += (
+            selection_target - self._selection_progress
+        ) * min(1.0, elapsed / 110)
 
     def draw(self, surface):
         skill = SKILL_BOOK[self.skill_name]
         self.is_selected = self.skill_name == _ui_state.selected_skill
         hover = self._hover_progress
+        selected = self._selection_progress
+        if selected > 0.01:
+            pulse = 0.72 + 0.28 * (
+                0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 170)
+            )
+            glow_alpha = round(95 * selected * pulse)
+            self._selection_glow.fill((0, 0, 0, 0))
+            glow_rect = self._selection_glow.get_rect()
+            pygame.draw.circle(
+                self._selection_glow,
+                (255, 190, 65, glow_alpha // 2),
+                glow_rect.center,
+                min(glow_rect.width, glow_rect.height) // 2 - 1,
+                width=5,
+            )
+            surface.blit(
+                self._selection_glow,
+                self._selection_glow.get_rect(center=self.rect.center),
+            )
         border_color = (
             (255, 220, 100)
             if self.is_selected
@@ -156,9 +184,23 @@ class SkillWindowItem:
                 icon_surface.blit(text, text.get_rect(center=icon_surface.get_rect().center))
             self._icon_surface = icon_surface
         self._icon_surface.set_alpha(255 if self.is_owned else INVENTORY_ITEM_ALPHA)
-        surface.blit(self._icon_surface, self.rect)
+        if selected > 0.01:
+            icon_size = round(self.rect.width * (1 + 0.1 * selected))
+            selected_icon = pygame.transform.smoothscale(
+                self._icon_surface, (icon_size, icon_size)
+            )
+            surface.blit(selected_icon, selected_icon.get_rect(center=self.rect.center))
+        else:
+            surface.blit(self._icon_surface, self.rect)
 
-        pygame.draw.rect(surface, border_color, self.rect, border_width, border_radius=5)
+        selected_border_width = border_width + round(2 * selected)
+        pygame.draw.rect(
+            surface,
+            border_color,
+            self.rect.inflate(round(4 * selected), round(4 * selected)),
+            selected_border_width,
+            border_radius=5,
+        )
 
 
 class QuickSlot:

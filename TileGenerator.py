@@ -857,7 +857,7 @@ class TileGenerator(TileRenderingMixin):
         search_distance = (
             self.tile_size * 8
             if max_distance is None
-            else max(0, max_distance)
+            else math.floor(max(0, max_distance))
         )
         for distance in range(step, search_distance + 1, step):
             landing_x = target_x + direction_x * distance

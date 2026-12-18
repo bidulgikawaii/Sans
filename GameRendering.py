@@ -17,6 +17,8 @@ _cooldown_overlays = {}
 _cooldown_text_surfaces = {}
 _damage_text_surfaces = {}
 _skill_range_surfaces = {}
+_game_start_overlays = {}
+_death_overlays = {}
 _HEALTH_FRAME_COLOR = pygame.Color("gray20")
 _HEALTH_COLORS = (pygame.Color("green"), pygame.Color("yellow"), pygame.Color("red"))
 HEALTH_DAMAGE_ANIMATION_MS = 360
@@ -27,6 +29,95 @@ SMG_WEAPON_DISPLAY_WORLD_SIZE = 68
 SNIPER_WEAPON_DISPLAY_WORLD_SIZE = 72
 GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE = 66
 PLASMA_WEAPON_DISPLAY_SIZE = 128
+
+
+def draw_game_start_cinematic(surface, title_surface, elapsed_ms, duration_ms):
+    duration_ms = max(1, duration_ms)
+    progress = max(0.0, min(1.0, elapsed_ms / duration_ms))
+    intro_progress = min(1.0, max(0.0, elapsed_ms / 850))
+    overlay = _game_start_overlays.get(surface.get_size())
+    if overlay is None:
+        overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        _game_start_overlays[surface.get_size()] = overlay
+    overlay.fill((0, 0, 0, 0))
+
+    veil_alpha = round(58 * (1 - progress) ** 0.7)
+    overlay.fill((5, 8, 20, veil_alpha))
+    center = surface.get_rect().center
+    max_radius = round(math.hypot(*surface.get_size()) * 0.62)
+    ring_radius = max(1, round(max_radius * intro_progress))
+    ring_alpha = round(190 * (1 - intro_progress))
+    for radius_offset in (0, -28):
+        radius = max(1, ring_radius + radius_offset)
+        pygame.draw.circle(
+            overlay,
+            (255, 211, 120, ring_alpha),
+            center,
+            radius,
+            width=max(1, round(4 * (1 - intro_progress) + 1)),
+        )
+    ray_length = round(max_radius * min(1.0, intro_progress * 1.5))
+    for ray_index in range(16):
+        angle = math.tau * ray_index / 16
+        endpoint = (
+            round(center[0] + math.cos(angle) * ray_length),
+            round(center[1] + math.sin(angle) * ray_length),
+        )
+        pygame.draw.line(
+            overlay,
+            (255, 213, 135, round(72 * (1 - progress))),
+            center,
+            endpoint,
+            2,
+        )
+    surface.blit(overlay, (0, 0))
+
+    title_scale = 0.78 + 0.28 * min(1.0, elapsed_ms / 180)
+    title_size = (
+        max(1, round(title_surface.get_width() * title_scale)),
+        max(1, round(title_surface.get_height() * title_scale)),
+    )
+    title = pygame.transform.smoothscale(title_surface, title_size)
+    title_alpha = min(1.0, max(0.0, elapsed_ms / 100)) * min(
+        1.0, max(0.0, (850 - elapsed_ms) / 220)
+    )
+    title.set_alpha(round(255 * title_alpha))
+    title_rect = title.get_rect(center=(center[0], round(surface.get_height() * 0.38)))
+    shadow = title.copy()
+    shadow.fill((18, 8, 4, 190), special_flags=pygame.BLEND_RGBA_MULT)
+    surface.blit(shadow, title_rect.move(0, 5))
+    surface.blit(title, title_rect)
+
+
+def draw_death_overlay(surface, font, now_ms):
+    pulse = 0.5 + 0.5 * math.sin(now_ms / 260)
+    red_alpha = round(35 + 22 * pulse)
+    red_overlay = _death_overlays.get(surface.get_size())
+    if red_overlay is None:
+        red_overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        _death_overlays[surface.get_size()] = red_overlay
+    red_overlay.fill((150, 8, 20, red_alpha))
+    surface.blit(red_overlay, (0, 0))
+
+    banner_rect = pygame.Rect(0, 0, min(440, surface.get_width() - 32), 82)
+    banner_rect.midtop = (surface.get_width() // 2, 158)
+    banner = pygame.Surface(banner_rect.size, pygame.SRCALPHA)
+    pygame.draw.rect(
+        banner,
+        (34, 5, 12, 208),
+        banner.get_rect(),
+        border_radius=8,
+    )
+    pygame.draw.rect(
+        banner,
+        (255, 76, 82, round(175 + 55 * pulse)),
+        banner.get_rect(),
+        width=2,
+        border_radius=8,
+    )
+    surface.blit(banner, banner_rect)
+    title = font.render("사망!", True, (255, 226, 226))
+    surface.blit(title, title.get_rect(center=banner_rect.center))
 
 
 def draw_sound_range_mesh(surface, center, zoom):

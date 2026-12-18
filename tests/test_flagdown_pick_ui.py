@@ -17,6 +17,7 @@ from Config import (
 from SkillAndSlot import (
     QuickSlot,
     SkillWindowItem,
+    _ui_state,
     flagdown_pick_control_rects,
 )
 
@@ -70,6 +71,22 @@ class FlagdownPickUITests(unittest.TestCase):
         self.assertGreater(skill_item._hover_progress, 0)
         self.assertLess(quick_slot._hover_progress, previous_slot_progress)
         self.assertGreater(quick_slot._hover_progress, 0)
+
+    def test_selected_skill_icon_eases_into_highlighted_scale(self):
+        item = SkillWindowItem(10, 10, "와드", is_owned=True)
+        previous_selection = _ui_state.selected_skill
+        _ui_state.selected_skill = "와드"
+        item._hover_updated_at = 100
+
+        try:
+            with patch("SkillAndSlot.pygame.time.get_ticks", return_value=145):
+                item.update((-1, -1))
+                item.draw(pygame.Surface((120, 120), pygame.SRCALPHA))
+        finally:
+            _ui_state.selected_skill = previous_selection
+
+        self.assertGreater(item._selection_progress, 0)
+        self.assertLess(item._selection_progress, 1)
 
 
 if __name__ == "__main__":

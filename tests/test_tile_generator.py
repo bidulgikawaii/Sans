@@ -10,7 +10,7 @@ from Config import (
     GAME_MODE_DEATHMATCH,
     GAME_MODE_FLAGDOWN,
 )
-from TileGenerator import TileGenerator
+from TileGenerator import Tile, TileGenerator
 
 
 def _generator_without_rendering():
@@ -40,6 +40,28 @@ def _tile_signature(generator):
 
 
 class TileGeneratorTests(unittest.TestCase):
+    def test_teleport_landing_accepts_fractional_remaining_distance(self):
+        generator = _generator_without_rendering()
+        generator.map_width = 4
+        generator.map_height = 4
+        generator.map_data = {
+            (x, y): Tile(0, (x, y) != (1, 1))
+            for y in range(generator.map_height)
+            for x in range(generator.map_width)
+        }
+
+        landing = generator.find_teleport_landing(
+            64,
+            64,
+            1,
+            0,
+            10,
+            10,
+            max_distance=15.5,
+        )
+
+        self.assertEqual(landing, (72.0, 64.0))
+
     def test_deathmatch_maps_are_seeded_and_do_not_change_global_random_state(self):
         random.seed(19)
         random_state = random.getstate()

@@ -109,7 +109,7 @@ class Imageload:
             directory="Golden_Revolver_Bullet",
         )
         self.GoldenSun = self._load_animation(
-            "lens-flare_",
+            "eclipse_",
             (1200, 675),
             directory="the sun",
         )

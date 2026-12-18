@@ -840,6 +840,12 @@ def handle_client(conn, player_id):
                             lobby_status["spawn_index"] = sorted(
                                 lobby.active_player_ids(requested_mode)
                             ).index(player_id)
+                    elif requested_mode in completed_match_winner_ids:
+                        # 다른 참가자가 아직 결과를 받는 중이면 다음 로비가 열릴 때까지 기다립니다.
+                        lobby_status = {
+                            "type": "lobby_status", "mode": requested_mode, "accepted": False,
+                            "message": "이전 경기 결과를 전송 중입니다. 잠시 후 대기실에 입장합니다.",
+                        }
                     else:
                         lobby_status["message"] = (
                             "게임이 진행 중이라 참가할 수 없습니다."
@@ -882,11 +888,11 @@ def handle_client(conn, player_id):
                             players[player_id]["deathmatch_respawn_at"] = None
                             lobby.leave(player_id)
                             response = {"type": "match_defeat", "mode": mode}
-                    elif mode is not None:
-                        lobby.leave(player_id)
-                        response = {"type": "lobby_left", "mode": mode}
                     else:
-                        response = lobby.status(player_id)
+                        # 경기 결과가 전송되면서 이미 퇴장 처리된 경우에도 연결을 유지합니다.
+                        if mode is not None:
+                            lobby.leave(player_id)
+                        response = {"type": "lobby_left", "mode": mode}
                     for pending_mode, pending_ids in tuple(result_pending_player_ids.items()):
                         pending_ids.discard(player_id)
                         if not pending_ids and pending_mode in completed_match_winner_ids:

@@ -2,6 +2,7 @@ import unittest
 
 import pygame
 
+from Config import FPS, STUN_BULLET_SPEED
 from HookMechanics import GrabHook
 from SkillAndSlot import SKILL_BOOK
 
@@ -66,7 +67,7 @@ class GrabHookTests(unittest.TestCase):
 
         hook.update(0.05, [], None)
 
-        self.assertAlmostEqual(hook.travelled, 60.0, delta=2.0)
+        self.assertAlmostEqual(hook.travelled, STUN_BULLET_SPEED * FPS * 0.9 * 0.05)
 
     def test_draw_renders_the_rope_and_projectile(self):
         owner = MockPlayer(0, 20)

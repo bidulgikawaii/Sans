@@ -11,6 +11,42 @@ from GameModes import get_game_mode, get_game_modes
 from Settings import KEY_ACTION_LABELS
 
 
+def is_space_press(event):
+    """대기실과 결과 화면에서 한 번 누른 Space만 처리합니다."""
+    if event.type != pygame.KEYDOWN or getattr(event, "repeat", False):
+        return False
+    if event.key != pygame.K_SPACE and getattr(event, "scancode", None) != pygame.KSCAN_SPACE:
+        return False
+    if getattr(event, "mod", 0) & pygame.KMOD_ALT:
+        # 한/영 전환 등으로 Alt 플래그만 남아 있는 경우를 구분합니다.
+        keys = pygame.key.get_pressed()
+        return not (keys[pygame.K_LALT] or keys[pygame.K_RALT])
+    return True
+
+
+def lobby_ready_request(status, pending):
+    """준비는 인원과 팀 조건이 맞을 때, 취소는 조건이 바뀌어도 전송합니다."""
+    if pending is None or status.get("started") or not status.get("accepted"):
+        return None
+    if pending and not status.get("can_confirm"):
+        return None
+    return {"type": "lobby_ready", "ready": pending}
+
+
+def lobby_confirm_prompt(status, pending):
+    if status.get("disconnected"):
+        return "서버 연결 끊김 · Space로 다시 연결"
+    if status.get("started"):
+        return "게임 시작 중..."
+    if status.get("confirmed"):
+        return "확인됨 · Space를 눌러 취소"
+    if pending:
+        return "준비 예약됨 · Space를 눌러 취소"
+    if status.get("can_confirm"):
+        return "Space를 눌러 시작 확인"
+    return "Space를 눌러 준비 예약"
+
+
 class MainScreenRenderer:
     """메인 메뉴와 로비 화면의 배치와 그리기를 담당합니다."""
 
@@ -314,7 +350,7 @@ class MainScreenRenderer:
         self.surface.blit(value, value.get_rect(center=box.center))
         self.surface.blit(guide, guide.get_rect(center=(self.screen_width // 2, 540)))
 
-    def draw_loading(self, lobby_status, selected_game_mode, max_players):
+    def draw_loading(self, lobby_status, selected_game_mode, max_players, pending_ready=False):
         self._draw_background()
         if not isinstance(lobby_status, dict):
             lobby_status = {}
@@ -379,21 +415,9 @@ class MainScreenRenderer:
             ready_text.get_rect(center=(self.screen_width // 2, layout["ready"])),
         )
         confirm_text = lobby_font.render(
-            (
-                "확인됨 · Space를 눌러 취소"
-                if lobby_status.get("confirmed", False)
-                else (
-                    (
-                        "팀 배치 후 Space를 눌러 확인"
-                        if selected_game_mode == GAME_MODE_FLAGDOWN
-                        else "최소 인원 도착 후 Space를 눌러 확인"
-                    )
-                    if not lobby_status.get("can_confirm", False)
-                    else "Space를 눌러 시작 확인"
-                )
-            ),
+            lobby_confirm_prompt(lobby_status, pending_ready),
             True,
-            (120, 255, 160) if lobby_status.get("confirmed", False) else (220, 220, 220),
+            (120, 255, 160) if lobby_status.get("confirmed") or pending_ready else (220, 220, 220),
         )
         self.surface.blit(
             confirm_text,
@@ -403,20 +427,22 @@ class MainScreenRenderer:
         countdown_ms = lobby_status.get("countdown_ms", 0)
         if lobby_status.get("accepted") is False:
             status_name = lobby_status.get("message", "게임이 진행 중이라 참가할 수 없습니다.")
+        elif lobby_status.get("started"):
+            status_name = "게임 시작 중..."
         elif countdown_ms > 0:
             status_name = f"게임 시작까지 {max(1, (countdown_ms + 999) // 1000)}"
         elif lobby_status.get("all_ready"):
             status_name = "모든 인원이 확인했습니다. 3초 후 시작"
-        else:
+        elif not lobby_status.get("can_confirm"):
             status_name = (
-                (
-                    "양 팀 배치와 인원 확인이 필요합니다."
-                    if selected_game_mode == GAME_MODE_FLAGDOWN
-                    else "최소 인원이 모이면 Space로 확인하세요."
-                )
-                if not lobby_status.get("can_confirm", False)
-                else "스페이스를 눌러 인원 확인"
-            ) if not lobby_status.get("started") else "게임 시작 중..."
+                "모두 팀을 선택하고 양 팀에 한 명 이상 있어야 합니다."
+                if selected_game_mode == GAME_MODE_FLAGDOWN
+                else f"최소 {get_game_mode(selected_game_mode).min_players}명이 모이면 준비할 수 있습니다."
+            )
+        elif lobby_status.get("confirmed"):
+            status_name = "다른 플레이어의 확인을 기다리는 중입니다."
+        else:
+            status_name = "모두 확인하면 게임이 시작됩니다."
         mode_text = lobby_font.render(mode_name, True, (255, 220, 120))
         status_text = lobby_font.render(status_name, True, (220, 220, 220))
         self.surface.blit(

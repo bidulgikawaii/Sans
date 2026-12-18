@@ -9,8 +9,8 @@ import Settings
 from AdminSkill import Movement
 from Bullet import Bullet
 from Config import (
-    PLAYER_HASTE_SPEED, REVERSE_MAX_RANGE, REVERSE_MOVEMENT,
-    REVERSE_PROJECTILE_RADIUS, REVERSE_PROJECTILE_SPEED,
+    FPS, PLAYER_HASTE_SPEED, REVERSE_MAX_RANGE, REVERSE_MOVEMENT,
+    REVERSE_PROJECTILE_RADIUS, REVERSE_PROJECTILE_SPEED, STUN_BULLET_SPEED,
 )
 from PlayerClass import Player
 from ReverseMovement import ReverseRound
@@ -43,9 +43,9 @@ class ReverseMovementTests(unittest.TestCase):
     def test_first_enemy_before_wall_only_and_exact_expiry(self):
         self.walls.add((15, 5))
         self.shoot()
-        self.tick(0.1)
+        self.tick(0.05)
         self.assertFalse(self.game.until)
-        self.assertAlmostEqual(self.game.shots[0].distance, REVERSE_PROJECTILE_SPEED * 0.1)
+        self.assertAlmostEqual(self.game.shots[0].distance, STUN_BULLET_SPEED * FPS * 0.05)
         shot = self.game.shots[0]
         self.tick(1)
         self.assertEqual(list(self.game.until), ["enemy"])
@@ -112,18 +112,21 @@ class ReverseMovementTests(unittest.TestCase):
         self.shoot()
         self.players["caster"]["posY"] = 500
         self.aim.update(dx=0, dy=1)
-        self.tick(1)
+        flight_time = REVERSE_MAX_RANGE / REVERSE_PROJECTILE_SPEED
+        self.tick(flight_time / 2)
         shot = self.game.shots[0]
-        self.assertEqual(shot.position(shot.distance), (160 + REVERSE_PROJECTILE_SPEED, 160))
-        self.tick(2)
+        self.assertEqual(shot.position(shot.distance), (160 + REVERSE_MAX_RANGE / 2, 160))
+        self.tick(flight_time)
         self.assertEqual(shot.distance, REVERSE_MAX_RANGE)
         self.assertFalse(self.game.shots)
         self.assertFalse(self.game.until)
 
     def test_target_crossing_path_and_fps_independence(self):
-        self.players["enemy"]["posY"] = 300
+        # 표적이 이동 도중 정확히 중간 지점에서 탄의 경로를 가로지릅니다.
+        self.players["enemy"]["posY"] = 248
         self.shoot()
-        self.tick(0.6, {"enemy": (360, 0)})
+        time_to_enemy = (360 - 124) / REVERSE_PROJECTILE_SPEED
+        self.tick(2 * time_to_enemy, {"enemy": (360, 0)})
         self.assertIn("enemy", self.game.until)
         self.players["enemy"]["posY"] = 124
         deadlines = []

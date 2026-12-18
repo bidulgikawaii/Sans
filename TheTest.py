@@ -34,7 +34,7 @@ from MineMechanics import (
     trigger_mine,
 )
 from FontAssets import get_game_font
-from MainScreen import MainScreenRenderer
+from MainScreen import MainScreenRenderer, is_space_press, lobby_ready_request
 from Settings import (
     MOUSE_SENSITIVITY_MAX,
     MOUSE_SENSITIVITY_MIN,
@@ -123,6 +123,7 @@ from GoldenRevolverEffects import (
 from WorldEffects import RainWeather, register_weather, world_effects
 from Animation import FrameAnimation
 from NetworkClient import (
+    OfflineClient,
     default_player_name,
     generate_random_player_name,
     network,
@@ -193,7 +194,7 @@ match_completed = False
 active_world_weather = None
 exit_confirm_return_state = "GameView"
 selected_game_mode = GAME_MODE_DEATHMATCH
-ready_on_lobby_join = False
+pending_ready = None
 local_match = False
 main_weapon_id = DEFAULT_PRIMARY_WEAPON_ID
 player_name = generate_random_player_name()
@@ -1587,20 +1588,25 @@ def SettingsView():
             save_settings()
 
 
-def begin_lobby_join(mode, ready_on_join=False):
+def _reconnect_lobby():
+    global pending_ready
+    pending_ready = None
+    if not reconnect_to_server():
+        network.lobby_status = {
+            "disconnected": True,
+            "accepted": False,
+            "message": "서버 실행 상태를 확인하세요. Esc로 돌아갈 수 있습니다.",
+        }
+
+
+def begin_lobby_join(mode):
     global ScreenState, selected_game_mode, debug_mode, local_match
-    global ready_on_lobby_join
-    global spawn_tiles, match_spawn_index
+    global pending_ready, match_spawn_index
     selected_game_mode = mode
-    ready_on_lobby_join = ready_on_join
+    pending_ready = None
     debug_mode = mode == GAME_MODE_DEBUG
     local_match = False
-    TileGene.generate_map(
-        *get_map_tile_dimensions(),
-        seed_value=network.init_data["seed"],
-        game_mode=selected_game_mode,
-    )
-    spawn_tiles = get_fixed_spawn_tiles()
+    # 서버가 확정한 맵은 게임 시작 시 한 번만 생성합니다.
     match_spawn_index = 0
     network.lobby_status = {
         "count": 0,
@@ -1608,10 +1614,13 @@ def begin_lobby_join(mode, ready_on_join=False):
         "mode": mode,
         "started": False,
         "accepted": False,
+        "message": "대기실에 접속 중입니다.",
         "confirmed": False,
     }
     network.last_lobby_request_at = 0
     ScreenState = "LoadingView"
+    if isinstance(network.client, OfflineClient):
+        _reconnect_lobby()
 
 
 def start_practice_match():
@@ -1704,63 +1713,38 @@ def NameInputView():
 def LoadingView():
     global running, ScreenState, game_start_banner_until, debug_mode
     global local_match, selected_game_mode
-    global ready_on_lobby_join, active_world_weather
-    global MagneticZoneState
+    global pending_ready, active_world_weather
     global lobby_notice, lobby_notice_until
     global next_unique_supply_drop_at, unique_supply_notice, unique_supply_notice_until
-    global match_spawn_index, spawn_tiles
+    global match_spawn_index
     debug_mode = selected_game_mode == GAME_MODE_DEBUG
     if debug_mode:
         owned_skills.update(SKILL_BOOK)
         refresh_skill_inventory()
     now = pygame.time.get_ticks()
-    if now - network.last_lobby_request_at >= 100:
+    if not network.lobby_status.get("disconnected") and now - network.last_lobby_request_at >= 100:
         try:
             network.client.sendall(protocol.dumps({
                 "type": "lobby_join",
                 "mode": selected_game_mode,
-                "ready_on_join": ready_on_lobby_join,
                 "debug_enabled": debug_mode,
                 "name": player_name.strip() or default_player_name(),
-                "spawn_tiles": (
-                    spawn_tiles
-                    if selected_game_mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN)
-                    else []
-                ),
             }))
             response = _load_network_dict(network.client.recv(4096))
             if response.get("type") == "lobby_status":
                 network.lobby_status = response
-                if response.get("accepted") is True:
-                    ready_on_lobby_join = False
-                elif (
-                    response.get("started") is True
+                if (
+                    not response.get("accepted")
+                    and response.get("started") is True
                     and response.get("mode") == selected_game_mode
                 ):
                     selected_game_mode = GAME_MODE_NORMAL
-                    ready_on_lobby_join = False
+                    pending_ready = None
                     reset_match_state()
                     lobby_notice = "매치가 이미 진행 중입니다. 관전으로 참가할 수 없습니다."
                     lobby_notice_until = pygame.time.get_ticks() + 5000
                     ScreenState = "ModeSelectView"
                     return
-                match_seed = response.get("world_seed")
-                if (
-                    response.get("accepted")
-                    and isinstance(match_seed, int)
-                    and match_seed != getattr(LoadingView, "_loaded_world_seed", None)
-                ):
-                    TileGene.generate_map(
-                        *get_map_tile_dimensions(),
-                        seed_value=match_seed,
-                        game_mode=selected_game_mode,
-                    )
-                    MagneticZoneState = MagneticZone(
-                        *get_map_tile_dimensions(),
-                        TileGene.tile_size,
-                    )
-                    spawn_tiles = get_fixed_spawn_tiles()
-                    LoadingView._loaded_world_seed = match_seed
                 if response.get("accepted"):
                     team_id = response.get("team_id")
                     team_spawn_index = response.get("team_spawn_index")
@@ -1773,7 +1757,7 @@ def LoadingView():
                         and len(team_spawn_tile) == 2
                     ):
                         try:
-                            match_spawn_index = spawn_tiles.index(tuple(team_spawn_tile))
+                            match_spawn_index = FLAGDOWN_SPAWN_TILES.index(tuple(team_spawn_tile))
                         except ValueError:
                             raise ValueError(
                                 "서버가 지정한 플래그다운 스폰 위치가 올바르지 않습니다."
@@ -1800,14 +1784,14 @@ def LoadingView():
             OverflowError,
         ) as error:
             print(f"로비 응답 오류: {error}")
-            reconnect_to_server()
-            network.last_lobby_request_at = 0
+            _reconnect_lobby()
         network.last_lobby_request_at = now
 
     lobby_controls = main_screen.draw_loading(
         network.lobby_status,
         selected_game_mode,
         MAX_PLAYERS,
+        pending_ready=pending_ready is True,
     )
 
     if (
@@ -1833,6 +1817,7 @@ def LoadingView():
             refresh_skill_inventory()
         game_start_banner_until = pygame.time.get_ticks() + 2000
         ScreenState = "GameView"
+        return
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
@@ -1868,12 +1853,14 @@ def LoadingView():
                     OverflowError,
                 ) as error:
                     print(f"로비 선택 응답 오류: {error}")
-                    reconnect_to_server()
-                    network.last_lobby_request_at = 0
+                    _reconnect_lobby()
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
-                leave_lobby()
+                if not network.lobby_status.get("disconnected"):
+                    leave_lobby()
+                pending_ready = None
                 ScreenState = "ModeSelectView"
+                return
             elif (
                 event.key in (pygame.K_1, pygame.K_2, pygame.K_3)
                 and selected_game_mode != GAME_MODE_DEATHMATCH
@@ -1902,32 +1889,30 @@ def LoadingView():
                         OverflowError,
                     ) as error:
                         print(f"방장 맵 선택 응답 오류: {error}")
-                        reconnect_to_server()
-                        network.last_lobby_request_at = 0
-            elif (
-                event.key == pygame.K_SPACE
-                and not (event.mod & pygame.KMOD_ALT)
-                and not network.lobby_status.get("started")
-                and network.lobby_status.get("can_confirm", False)
-            ):
-                try:
-                    network.client.sendall(protocol.dumps({
-                        "type": "lobby_ready",
-                        "ready": not network.lobby_status.get("confirmed", False),
-                    }))
-                    response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
-                    if response.get("type") == "lobby_status":
-                        network.lobby_status = response
-                except (
-                    OSError,
-                    EOFError,
-                    TypeError,
-                    ValueError,
-                    OverflowError,
-                ) as error:
-                    print(f"준비 상태 응답 오류: {error}")
-                    reconnect_to_server()
-                    network.last_lobby_request_at = 0
+                        _reconnect_lobby()
+            elif is_space_press(event) and not network.lobby_status.get("started"):
+                if network.lobby_status.get("disconnected"):
+                    _reconnect_lobby()
+                    return
+                if pending_ready is not None:
+                    pending_ready = None
+                else:
+                    pending_ready = not network.lobby_status.get("confirmed", False)
+
+    request = lobby_ready_request(network.lobby_status, pending_ready)
+    if request is None:
+        return
+    try:
+        network.client.sendall(protocol.dumps(request))
+        response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
+        if response.get("type") != "lobby_status":
+            raise ValueError("잘못된 준비 상태 응답")
+        network.lobby_status = response
+        if response.get("confirmed") == pending_ready or response.get("started"):
+            pending_ready = None
+    except (OSError, EOFError, TypeError, ValueError, OverflowError) as error:
+        print(f"준비 상태 응답 오류: {error}")
+        _reconnect_lobby()
 
 
 def show_victory():
@@ -1973,8 +1958,9 @@ def GameOverView():
 
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -1987,8 +1973,9 @@ def VictoryView():
 
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -2004,8 +1991,9 @@ def DrawView():
     )
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -5894,10 +5882,10 @@ def GameFrame(practice_mode: bool = False):
     remote_grab_effects[:] = [
         effect for effect in remote_grab_effects
         if now - effect["started_at"]
-        <= 2 * math.hypot(
+        <= math.hypot(
             effect["target_x"] - effect["x"],
             effect["target_y"] - effect["y"],
-        ) / GRAB_PROJECTILE_SPEED * 1000
+        ) * (1 / GRAB_PROJECTILE_SPEED + 1 / GRAB_RETRACT_SPEED) * 1000
     ]
     for effect in remote_grab_effects:
         start_x, start_y = effect["x"], effect["y"]

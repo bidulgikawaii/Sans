@@ -338,6 +338,29 @@ class AdminTLSTests(unittest.TestCase):
         snap = self.send(b, **self.frame, reverse_shot=dict(id=2, dx=1, dy=0))
         self.assertEqual(len(snap[bid]["reverse_shots"]), 1)
 
+    def test_requeue_after_server_already_removed_player(self):
+        pid, client = self.connect()
+        self.assertTrue(self.send(client, type="lobby_join", mode=MODE)["accepted"])
+        with Server.player_lock:
+            Server.lobby.finish_match(MODE)
+        self.assertEqual(self.send(client, type="lobby_leave")["type"], "lobby_left")
+        status = self.send(client, type="lobby_join", mode=MODE)
+        self.assertTrue(status["accepted"])
+        self.assertEqual(status["player_id"], pid)
+        self.assertFalse(status["confirmed"])
+
+    def test_requeue_waits_for_last_player_to_receive_result(self):
+        (aid, a), (bid, b) = self.start_panel(2)
+        with Server.player_lock:
+            Server.lobby.started_at[MODE] = time.monotonic() - Server.DEATHMATCH_DURATION_MS / 1000 - 1
+        self.send(a, **self.frame)
+        self.assertEqual(self.send(a, type="lobby_leave")["type"], "match_result_complete")
+        waiting = self.send(a, type="lobby_join", mode=MODE)
+        self.assertFalse(waiting["accepted"])
+        self.assertFalse(waiting.get("started"))
+        self.send(b, **self.frame)
+        self.assertTrue(self.send(a, type="lobby_join", mode=MODE)["accepted"])
+
     def test_round_ends_and_same_connections_start_fresh(self):
         (aid, a), (bid, b) = self.start_panel(2)
         self.change([bid], damage=0, speed=0, skills=False, hud=False)

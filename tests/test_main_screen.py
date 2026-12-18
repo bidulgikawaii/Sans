@@ -1,10 +1,13 @@
 import unittest
+from collections import defaultdict
+from unittest.mock import patch
 
 import pygame
 
 from Config import GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN
 from FontAssets import get_game_font
-from MainScreen import MainScreenRenderer
+from MainScreen import MainScreenRenderer, is_space_press, lobby_confirm_prompt, lobby_ready_request
+from Lobby import LobbyState
 
 
 class MainScreenTests(unittest.TestCase):
@@ -15,6 +18,46 @@ class MainScreenTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         pygame.quit()
+
+    def test_space_recognizes_physical_key_and_ignores_repeat_or_held_alt(self):
+        def space(**attrs):
+            return pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_SPACE, **attrs})
+
+        self.assertTrue(is_space_press(space()))
+        self.assertTrue(is_space_press(space(key=pygame.K_UNKNOWN, scancode=pygame.KSCAN_SPACE)))
+        self.assertFalse(is_space_press(space(repeat=True)))
+        self.assertFalse(is_space_press(space(key=pygame.K_RETURN)))
+        self.assertFalse(is_space_press(pygame.event.Event(pygame.KEYUP, key=pygame.K_SPACE)))
+        keys = defaultdict(bool)
+        with patch("pygame.key.get_pressed", return_value=keys):
+            self.assertTrue(is_space_press(space(mod=pygame.KMOD_RALT)))
+            keys[pygame.K_LALT] = True
+            self.assertFalse(is_space_press(space(mod=pygame.KMOD_LALT)))
+
+    def test_wait_for_teams_then_confirm_and_cancel_after_player_leaves(self):
+        lobby = LobbyState()
+        def status():
+            return dict(lobby.status("a"), accepted=True)
+
+        lobby.join("a", GAME_MODE_FLAGDOWN)
+        self.assertIsNone(lobby_ready_request(status(), True))
+        self.assertIn("예약", lobby_confirm_prompt(status(), True))
+        lobby.join("b", GAME_MODE_FLAGDOWN)
+        lobby.set_team("a", 0)
+        self.assertIsNone(lobby_ready_request(status(), True))
+        lobby.set_team("b", 1)
+        self.assertIsNone(lobby_ready_request(status(), None))
+        self.assertEqual(lobby_ready_request(status(), True), {"type": "lobby_ready", "ready": True})
+        self.assertTrue(lobby.set_ready("a", True))
+        lobby.leave("b")
+        self.assertFalse(status()["can_confirm"])
+        self.assertEqual(lobby_ready_request(status(), False), {"type": "lobby_ready", "ready": False})
+
+    def test_ready_request_requires_active_membership(self):
+        status = {"can_confirm": True, "accepted": False}
+        self.assertIsNone(lobby_ready_request(status, True))
+        self.assertIsNone(lobby_ready_request(dict(status, started=True, accepted=True), False))
+        self.assertIn("다시 연결", lobby_confirm_prompt({"disconnected": True}, False))
 
     def make_lobby_status(self):
         return {

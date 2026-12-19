@@ -56,6 +56,8 @@ from GameRendering import (
     draw_ammo_status,
     draw_health_bar,
     draw_animated_countdown,
+    draw_game_start_cinematic,
+    draw_death_overlay,
     HealthBarAnimation,
     draw_local_aim_ray,
     draw_player_hitboxes,
@@ -65,6 +67,9 @@ from GameRendering import (
     draw_cooldown_indicator,
     draw_visibility_geometry,
     draw_visibility_layers,
+    flagdown_gauge_rect,
+    flagdown_result_remaining_ms,
+    flagdown_result_messages,
     draw_map_boundary_shadows,
     draw_hawk_eye_marker,
     draw_team_marker,
@@ -114,6 +119,7 @@ from GoldenRevolverEffects import (
     GOLDEN_BULLET_FIRE_INTERVAL_MS,
     GOLDEN_SEQUENCE_DURATION_MS,
     GOLDEN_SUNSET_DURATION_MS,
+    create_golden_sunset_overlay,
     golden_camera_focus,
     golden_bullet_path_intersects_rect,
     golden_revolver_sunset_start_for_event,
@@ -383,12 +389,11 @@ def _draw_golden_fullscreen_effect(surface, now, started_at):
     ):
         return
 
-    gray_overlay = golden_screen_effect_cache.get("gray_overlay")
-    if gray_overlay is None or gray_overlay.get_size() != surface.get_size():
-        gray_overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-        gray_overlay.fill((112, 116, 122, 145))
-        golden_screen_effect_cache["gray_overlay"] = gray_overlay
-    surface.blit(gray_overlay, (0, 0))
+    sunset_overlay = golden_screen_effect_cache.get("sunset_overlay")
+    if sunset_overlay is None or sunset_overlay.get_size() != surface.get_size():
+        sunset_overlay = create_golden_sunset_overlay(surface.get_size())
+        golden_screen_effect_cache["sunset_overlay"] = sunset_overlay
+    surface.blit(sunset_overlay, (0, 0))
 
     if golden_screen_effect_frames:
         frame_index = min(
@@ -653,6 +658,9 @@ Weapon_Pos = (0, 0)
 melee_attack_weapon_id = None
 
 running = True
+scene_transition_surface = None
+scene_transition_started_at = None
+SCENE_TRANSITION_DURATION_MS = 260
 bullets = []
 remote_bullets = []
 remote_melee_swing_sounds_played = set()
@@ -661,6 +669,7 @@ processed_weapon_effect_event_ids = set()
 linked_clones = []
 known_linked_clone_ids = set()
 pending_spectator_skill_events = []
+pending_flagdown_used_skills = []
 processed_damage_event_ids = set()
 processed_kill_event_ids = set()
 processed_suicide_effect_ids = set()
@@ -709,6 +718,19 @@ pending_mine_removal_requests = []
 next_mine_request_id = 1
 processed_mine_blast_ids = set()
 last_processed_flagdown_reward_id = 0
+flagdown_round_number = 1
+flagdown_phase = "active"
+flagdown_banned_skills = set()
+flagdown_round_used_skills = set()
+flagdown_auto_excluded_skills = set()
+flagdown_pick_ready = False
+flagdown_pick_view_started_at = None
+flagdown_result_view_started_at = None
+flagdown_pick_card_hover = {}
+flagdown_pick_card_backgrounds = {}
+flagdown_pick_transition_out_started_at = None
+flagdown_pick_fade_surface = None
+flagdown_continue_requested = False
 flagdown_reward_notice = ""
 flagdown_reward_notice_until = 0
 flagdown_reward_notice_image = None
@@ -745,6 +767,8 @@ result_started_at = 0
 lobby_notice = ""
 lobby_notice_until = 0
 game_start_banner_until = 0
+game_start_banner_started_at = 0
+game_start_banner_duration_ms = 2000
 show_hitboxes = True
 coordinate_overlay_enabled = False
 local_stun_until = 0
@@ -1246,10 +1270,15 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global hurt_flash_started_at, shield_hp, shield_token
     global bush_entered_at, next_bush_leaf_at
     global weapon_fire_until, weapon_smoke_until, aim_lock_until, aim_locked_pos
-    global game_start_banner_until
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms
     global vision_shape_override, vision_shape_index, inventory_open, healing_inventory_open
     global healing_item_count, mouse_fire_hold, last_healing_item_used_at
     global last_processed_flagdown_reward_id
+    global flagdown_round_number, flagdown_phase, flagdown_banned_skills
+    global third_weapon_id
+    global flagdown_round_used_skills
+    global flagdown_pick_ready, flagdown_continue_requested
     global settings_overlay_open, settings_key_waiting, settings_dragging
     global match_completed, active_world_weather
     global announced_unique_supply_ids
@@ -1312,9 +1341,17 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     remote_player_render_positions.clear()
     remote_melee_attack_deadlines.clear()
     last_processed_flagdown_reward_id = 0
+    flagdown_round_number = 1
+    flagdown_phase = "active"
+    flagdown_banned_skills.clear()
+    flagdown_round_used_skills.clear()
+    flagdown_auto_excluded_skills.clear()
+    flagdown_pick_ready = False
+    flagdown_continue_requested = False
     linked_clones.clear()
     known_linked_clone_ids.clear()
     pending_spectator_skill_events.clear()
+    pending_flagdown_used_skills.clear()
     processed_damage_event_ids.clear()
     processed_kill_event_ids.clear()
     processed_suicide_effect_ids.clear()
@@ -1371,6 +1408,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     respawn_ms_remaining = 0
     send_data["kill_count"] = 0
     game_start_banner_until = 0
+    game_start_banner_started_at = 0
+    game_start_banner_duration_ms = 2000
     settings_overlay_open = False
     settings_key_waiting = None
     settings_dragging = None
@@ -1623,7 +1662,8 @@ def begin_lobby_join(mode):
 
 def start_practice_match():
     global ScreenState, selected_game_mode, debug_mode, local_match
-    global game_start_banner_until, active_world_weather
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, active_world_weather
     selected_game_mode = GAME_MODE_DEBUG
     reset_match_state(regenerate_world=True, independent_world=True)
     debug_mode = True
@@ -1637,7 +1677,9 @@ def start_practice_match():
     active_world_weather = "rain"
     owned_skills.update(SKILL_BOOK)
     refresh_skill_inventory()
-    game_start_banner_until = pygame.time.get_ticks() + 2000
+    game_start_banner_started_at = pygame.time.get_ticks()
+    game_start_banner_duration_ms = 2000
+    game_start_banner_until = game_start_banner_started_at + game_start_banner_duration_ms
     ScreenState = "PracticeView"
 
 
@@ -1709,12 +1751,15 @@ def NameInputView():
 
 
 def LoadingView():
-    global running, ScreenState, game_start_banner_until, debug_mode
+    global running, ScreenState, game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, debug_mode
     global local_match, selected_game_mode
     global pending_ready, active_world_weather
     global lobby_notice, lobby_notice_until
     global next_unique_supply_drop_at, unique_supply_notice, unique_supply_notice_until
-    global match_spawn_index
+    global match_spawn_index, spawn_tiles
+    global flagdown_phase, flagdown_pick_ready, flagdown_continue_requested
+
     debug_mode = selected_game_mode == GAME_MODE_DEBUG
     if debug_mode:
         owned_skills.update(SKILL_BOOK)
@@ -1803,6 +1848,12 @@ def LoadingView():
     ):
         match_seed = network.lobby_status.get("world_seed")
         reset_match_state(regenerate_world=True, world_seed=match_seed)
+        if selected_game_mode == GAME_MODE_FLAGDOWN:
+            owned_skills.update(FLAGDOWN_SKILL_NAMES)
+            remove_skill_from_inventory("플레어건")
+            for slot in quick_slots:
+                slot.assigned_skill = None
+            refresh_skill_inventory()
         world_effects.activate(
             selected_game_mode,
             get_map_world_size(),
@@ -1813,6 +1864,18 @@ def LoadingView():
         if debug_mode:
             owned_skills.update(SKILL_BOOK)
             refresh_skill_inventory()
+        if selected_game_mode == GAME_MODE_FLAGDOWN:
+            flagdown_phase = "pick"
+            flagdown_pick_ready = False
+            flagdown_continue_requested = False
+            ScreenState = "FlagdownPickView"
+        else:
+            game_start_banner_started_at = pygame.time.get_ticks()
+            game_start_banner_duration_ms = 2000
+            game_start_banner_until = (
+                game_start_banner_started_at + game_start_banner_duration_ms
+            )
+            ScreenState = "GameView"
         game_start_banner_until = pygame.time.get_ticks() + 2000
         ScreenState = "GameView"
         return
@@ -1996,6 +2059,554 @@ def DrawView():
                 request_game_exit()
 
 
+def _local_snapshot():
+    return server_players.get(
+        network.player_id,
+        server_players.get(str(network.player_id), {}),
+    )
+
+
+def _request_flagdown_series_snapshot(request_fields):
+    global server_players
+    try:
+        network.client.sendall(pickle.dumps({
+            "type": "spectator_snapshot",
+            **request_fields,
+        }))
+        response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
+        if not all(isinstance(player, dict) for player in response.values()):
+            return {}
+        server_players = response
+        return _local_snapshot()
+    except (
+        OSError,
+        EOFError,
+        pickle.PickleError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ) as error:
+        print(f"플래그다운 라운드 동기화 오류: {error}")
+        return {}
+
+
+def _sync_flagdown_skill_bans(snapshot):
+    global flagdown_round_number, flagdown_phase
+    global flagdown_banned_skills, flagdown_round_used_skills
+    global server_players
+    flagdown_round_number = max(1, int(snapshot.get("flagdown_round_number", 1)))
+    flagdown_phase = snapshot.get("flagdown_phase", "active")
+    for key, target in (
+        ("flagdown_banned_skills", flagdown_banned_skills),
+        ("flagdown_round_used_skills", flagdown_round_used_skills),
+    ):
+        skills = snapshot.get(key, [])
+        if isinstance(skills, list):
+            target.clear()
+            target.update(skill for skill in skills if skill in FLAGDOWN_SKILL_NAMES)
+    for skill_name in flagdown_banned_skills:
+        remove_skill_from_inventory(skill_name)
+
+
+def _get_flagdown_pick_card_background(size):
+    background = flagdown_pick_card_backgrounds.get(size)
+    if background is not None:
+        return background
+
+    tile = IML.GetDirtTile()
+    if tile is None:
+        return None
+    background = pygame.Surface(size, pygame.SRCALPHA)
+    for tile_y in range(0, size[1], tile.get_height()):
+        for tile_x in range(0, size[0], tile.get_width()):
+            background.blit(tile, (tile_x, tile_y))
+
+    rounded_mask = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.rect(rounded_mask, (255, 255, 255, 255), rounded_mask.get_rect(), border_radius=8)
+    background.blit(rounded_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    shade = pygame.Surface(size, pygame.SRCALPHA)
+    pygame.draw.rect(shade, (8, 15, 20, 150), shade.get_rect(), border_radius=8)
+    background.blit(shade, (0, 0))
+    flagdown_pick_card_backgrounds[size] = background
+    return background
+
+
+def _clear_flagdown_round_visuals():
+    for collection in (
+        bullets,
+        remote_bullets,
+        active_bombs,
+        active_explosions,
+        active_black_holes,
+        active_plasma_beams,
+        active_mines,
+        linked_clones,
+        wards,
+        pending_hit_events,
+        pending_spectator_skill_events,
+        pending_flagdown_used_skills,
+        pending_weapon_effect_requests,
+    ):
+        collection.clear()
+    skill_cooldowns.clear()
+    particles.particles.clear()
+
+
+def FlagdownPickView():
+    global ScreenState, flagdown_pick_ready, flagdown_continue_requested
+    global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
+    global flagdown_pick_fade_surface, flagdown_pick_card_hover
+    global game_start_banner_until, game_start_banner_started_at
+    global game_start_banner_duration_ms, inventory_open
+    is_transitioning_out = False
+    transition_out_elapsed = 0
+    if flagdown_pick_view_started_at is None:
+        flagdown_pick_view_started_at = pygame.time.get_ticks()
+        flagdown_pick_card_hover.clear()
+        flagdown_auto_excluded_skills.clear()
+    inventory_open = False
+    loadout = {
+        slot.key_name: slot.assigned_skill
+        for slot in quick_slots
+        if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
+    }
+    own_snapshot = _request_flagdown_series_snapshot({
+        "skill_loadout": loadout,
+        "flagdown_pick_ready": flagdown_pick_ready,
+    })
+    if own_snapshot:
+        _sync_flagdown_skill_bans(own_snapshot)
+        if own_snapshot.get("match_draw"):
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+            show_draw()
+            return
+        winners = own_snapshot.get("winner_ids", [])
+        if winners:
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+            if str(network.player_id) in {str(winner_id) for winner_id in winners}:
+                show_victory()
+            else:
+                show_defeat()
+            return
+        if flagdown_phase == "active":
+            if flagdown_pick_transition_out_started_at is None:
+                flagdown_pick_transition_out_started_at = pygame.time.get_ticks()
+            transition_out_elapsed = max(
+                0,
+                pygame.time.get_ticks() - flagdown_pick_transition_out_started_at,
+            )
+            is_transitioning_out = True
+            if transition_out_elapsed >= 180:
+                flagdown_pick_ready = False
+                flagdown_continue_requested = False
+                inventory_open = False
+                _clear_flagdown_round_visuals()
+                pending_flagdown_used_skills.extend(
+                    skill_name
+                    for skill_name in flagdown_auto_excluded_skills
+                    if skill_name not in pending_flagdown_used_skills
+                )
+                my_player.X = own_snapshot.get("posX", my_player.X)
+                my_player.Y = own_snapshot.get("posY", my_player.Y)
+                my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
+                my_player._update_hitboxes()
+                my_player.Hp = own_snapshot.get("hp", my_player.Hp)
+                game_start_banner_started_at = pygame.time.get_ticks()
+                game_start_banner_duration_ms = 1500
+                game_start_banner_until = (
+                    game_start_banner_started_at + game_start_banner_duration_ms
+                )
+                ScreenState = "GameView"
+        if flagdown_phase == "result":
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+            flagdown_pick_ready = False
+            ScreenState = "FlagdownRoundResult"
+            return
+
+    display.fill((10, 17, 26))
+    pygame.draw.rect(display, (24, 37, 49), (0, 0, ScreenX, 126))
+    is_revealing = flagdown_phase == "reveal"
+    round_wins = own_snapshot.get("flagdown_round_wins", {})
+    if not isinstance(round_wins, dict):
+        round_wins = {}
+    title = GuiFont.render(
+        (
+            f"플래그다운  ·  {flagdown_round_number}라운드 준비 중"
+            if is_revealing
+            else f"플래그다운  ·  {flagdown_round_number}라운드 스킬 선택"
+        ),
+        True,
+        (240, 240, 230),
+    )
+    display.blit(title, title.get_rect(center=(ScreenX // 2, 38)))
+    score = KillFeedFont.render(
+        f"라운드 {flagdown_round_number}/{FLAGDOWN_MAX_ROUNDS}  ·  3:30  ·  "
+        f"청팀 {round_wins.get(0, 0)} : {round_wins.get(1, 0)} 홍팀",
+        True,
+        (195, 220, 235),
+    )
+    display.blit(score, score.get_rect(center=(ScreenX // 2, 82)))
+    _sync_flagdown_skill_bans(own_snapshot)
+    if is_revealing:
+        reveal_remaining = max(
+            0,
+            int(own_snapshot.get("flagdown_pick_reveal_remaining_ms", 0)),
+        )
+        transition = GuiFont.render("다음 라운드를 준비하고 있습니다", True, (150, 220, 255))
+        display.blit(transition, transition.get_rect(center=(ScreenX // 2, 132)))
+        countdown = max(1, (reveal_remaining + 999) // 1000)
+        countdown_text = GuiFont.render(
+            f"{countdown}초 후 라운드 시작",
+            True,
+            (245, 230, 160),
+        )
+        display.blit(
+            countdown_text,
+            countdown_text.get_rect(center=(ScreenX // 2, ScreenY - 112)),
+        )
+    else:
+        mouse_pos = pygame.mouse.get_pos()
+        card_rects = flagdown_skill_card_rects(
+            ScreenX,
+            ScreenY,
+            [
+                skill_name
+                for skill_name in FLAGDOWN_SKILL_NAMES
+                if skill_name in owned_skills and skill_name not in flagdown_banned_skills
+            ],
+        )
+        hovered_skill = None
+        now = pygame.time.get_ticks()
+        for skill_name, card_rect in card_rects.items():
+            is_hovered = card_rect.collidepoint(mouse_pos)
+            progress, updated_at = flagdown_pick_card_hover.get(
+                skill_name, (0.0, now)
+            )
+            elapsed = min(50, max(0, now - updated_at))
+            progress += ((1.0 if is_hovered else 0.0) - progress) * min(
+                1.0, elapsed / 100
+            )
+            flagdown_pick_card_hover[skill_name] = (progress, now)
+            skill = SKILL_BOOK[skill_name]
+            selected = get_selected_skill() == skill_name
+            scale = 1.0 + 0.035 * progress
+            draw_rect = card_rect.copy()
+            draw_rect.size = (round(card_rect.width * scale), round(card_rect.height * scale))
+            draw_rect.center = card_rect.center
+            card_background = _get_flagdown_pick_card_background(card_rect.size)
+            if card_background is not None:
+                if draw_rect.size == card_rect.size:
+                    display.blit(card_background, draw_rect)
+                else:
+                    scaled_background = pygame.transform.smoothscale(
+                        card_background, draw_rect.size
+                    )
+                    display.blit(scaled_background, draw_rect)
+            else:
+                card_color = (25, 39, 52) if not selected else (42, 57, 55)
+                pygame.draw.rect(display, card_color, draw_rect, border_radius=8)
+            border_color = skill.color if selected else (95, 125, 140)
+            if is_hovered:
+                border_color = tuple(
+                    round(channel + (255 - channel) * progress * 0.45)
+                    for channel in border_color
+                )
+                hovered_skill = skill_name
+            pygame.draw.rect(display, border_color, draw_rect, 2, border_radius=8)
+            icon = IML.GetSkillIcon(skill_name)
+            icon_size = 58
+            if icon:
+                icon = pygame.transform.smoothscale(icon, (icon_size, icon_size))
+                display.blit(icon, (draw_rect.x + 14, draw_rect.y + 16))
+            else:
+                pygame.draw.circle(
+                    display, skill.color, (draw_rect.x + 43, draw_rect.y + 45), 25
+                )
+                initials = KillFeedFont.render(skill_name[:2], True, (10, 17, 26))
+                display.blit(initials, initials.get_rect(center=(draw_rect.x + 43, draw_rect.y + 45)))
+            name_text = KillFeedFont.render(skill_name, True, (242, 246, 245))
+            display.blit(name_text, (draw_rect.x + 84, draw_rect.y + 19))
+            slot_label = next(
+                (slot.key_name for slot in quick_slots if slot.assigned_skill == skill_name),
+                "선택",
+            )
+            slot_text = get_small_font().render(slot_label, True, skill.color)
+            display.blit(slot_text, (draw_rect.right - slot_text.get_width() - 12, draw_rect.bottom - 25))
+    for slot in quick_slots:
+        slot.update(pygame.mouse.get_pos())
+        slot.draw(display)
+    if not is_revealing:
+        draw_skill_tooltip(
+            display,
+            pygame.mouse.get_pos(),
+            hovered_skill,
+            ("Q / E / T로 선택",),
+        )
+
+    if not is_revealing:
+        available_skills = [
+            skill_name
+            for skill_name in FLAGDOWN_SKILL_NAMES
+            if skill_name in owned_skills and skill_name not in flagdown_banned_skills
+        ]
+        available_count = len(available_skills)
+        required_picks = min(3, available_count)
+        ready_count = int(own_snapshot.get("flagdown_pick_ready_count", 0))
+        player_count = int(own_snapshot.get("flagdown_pick_player_count", 0))
+        selected_count = len(loadout)
+        _, ready_rect = flagdown_pick_control_rects(ScreenX, ScreenY)
+        can_ready = selected_count >= required_picks and required_picks > 0
+        remaining_ms = flagdown_pick_remaining_ms(flagdown_pick_view_started_at, pygame.time.get_ticks())
+        countdown_seconds = (remaining_ms + 999) // 1000
+        countdown_color = (255, 221, 130) if countdown_seconds > 5 else (255, 130, 115)
+        countdown_text = GuiFont.render(f"{countdown_seconds:02d}", True, countdown_color)
+        display.blit(countdown_text, countdown_text.get_rect(center=(ScreenX // 2, 188)))
+        countdown_caption = KillFeedFont.render("스킬 선택 마감", True, (180, 203, 214))
+        display.blit(countdown_caption, countdown_caption.get_rect(center=(ScreenX // 2, 222)))
+        if remaining_ms == 0 and not flagdown_pick_ready:
+            had_no_selection = not loadout
+            completed_loadout = complete_flagdown_loadout(loadout, flagdown_banned_skills)
+            for slot in quick_slots:
+                slot.assigned_skill = completed_loadout.get(slot.key_name)
+            if had_no_selection:
+                flagdown_auto_excluded_skills.update(completed_loadout.values())
+            flagdown_pick_ready = len(completed_loadout) >= required_picks
+            can_ready = flagdown_pick_ready
+        ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
+        if flagdown_pick_ready:
+            ready_color = (55, 105, 145)
+        ready_hover = ready_rect.collidepoint(pygame.mouse.get_pos())
+        hover_pulse = (
+            0.12 + 0.08 * (0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 150))
+            if ready_hover
+            else 0
+        )
+        ready_color = tuple(
+            round(channel + (255 - channel) * hover_pulse)
+            for channel in ready_color
+        )
+        pygame.draw.rect(display, ready_color, ready_rect, border_radius=6)
+        ready_border = (255, 245, 185) if ready_hover else (205, 225, 230)
+        pygame.draw.rect(display, ready_border, ready_rect, 2, border_radius=6)
+        ready_label = (
+            "픽 확정 완료" if flagdown_pick_ready else "이 스킬로 준비"
+        )
+        ready_text = KillFeedFont.render(ready_label, True, (255, 255, 255))
+        display.blit(ready_text, ready_text.get_rect(center=ready_rect.center))
+        pick_hint = KillFeedFont.render(
+            f"카드를 고른 뒤 Q / E / T 슬롯에 배치하세요. 준비 {ready_count}/{player_count}",
+            True,
+            (220, 225, 230),
+        )
+        display.blit(pick_hint, pick_hint.get_rect(center=(ScreenX // 2, ScreenY - 365)))
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                request_game_exit()
+            elif is_revealing or is_transitioning_out:
+                continue
+            elif event.key == pygame.K_SPACE:
+                if can_ready:
+                    flagdown_pick_ready = not flagdown_pick_ready
+            else:
+                slot_names = {
+                    get_key("slot_q"): "Q",
+                    get_key("slot_e"): "E",
+                    get_key("slot_t"): "T",
+                }
+                slot_name = slot_names.get(event.key)
+                if slot_name:
+                    skill_name, assigned = bind_selected_skill(slot_name)
+                    if assigned:
+                        flagdown_pick_ready = False
+                    elif skill_name:
+                        system_message = "이미 다른 슬롯에 장착한 스킬입니다."
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if is_revealing or is_transitioning_out:
+                continue
+            if ready_rect.collidepoint(event.pos):
+                if can_ready:
+                    flagdown_pick_ready = not flagdown_pick_ready
+            elif any(slot.rect.collidepoint(event.pos) for slot in quick_slots):
+                slot = next(
+                    slot for slot in quick_slots if slot.rect.collidepoint(event.pos)
+                )
+                _, assigned = bind_selected_skill(slot.key_name)
+                if assigned:
+                    flagdown_pick_ready = False
+            else:
+                clicked_skill = next(
+                    (
+                        skill_name
+                        for skill_name, card_rect in card_rects.items()
+                        if card_rect.collidepoint(event.pos)
+                    ),
+                    None,
+                )
+                if clicked_skill is not None:
+                    set_selected_skill(clicked_skill)
+                    flagdown_pick_ready = False
+
+    fade_elapsed = max(0, pygame.time.get_ticks() - flagdown_pick_view_started_at)
+    fade_progress = min(1.0, fade_elapsed / 420)
+    fade_progress = fade_progress * fade_progress * (3 - 2 * fade_progress)
+    fade_alpha = round(220 * (1 - fade_progress))
+    if fade_alpha:
+        if (
+            flagdown_pick_fade_surface is None
+            or flagdown_pick_fade_surface.get_size() != display.get_size()
+        ):
+            flagdown_pick_fade_surface = pygame.Surface(
+                display.get_size(), pygame.SRCALPHA
+            )
+        flagdown_pick_fade_surface.fill((5, 9, 18, fade_alpha))
+        display.blit(flagdown_pick_fade_surface, (0, 0))
+    if is_transitioning_out:
+        transition_progress = min(1.0, transition_out_elapsed / 180)
+        transition_progress = transition_progress * transition_progress * (
+            3 - 2 * transition_progress
+        )
+        transition_alpha = round(255 * transition_progress)
+        flagdown_pick_fade_surface.fill((5, 9, 18, transition_alpha))
+        display.blit(flagdown_pick_fade_surface, (0, 0))
+        if ScreenState == "GameView":
+            flagdown_pick_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+
+
+def FlagdownRoundResultView():
+    global ScreenState, flagdown_continue_requested, flagdown_pick_ready
+    global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
+    global flagdown_result_view_started_at
+    now = pygame.time.get_ticks()
+    if flagdown_result_view_started_at is None:
+        flagdown_result_view_started_at = now
+    result_elapsed = max(0, now - flagdown_result_view_started_at)
+    auto_remaining = flagdown_result_remaining_ms(flagdown_result_view_started_at, now)
+    if auto_remaining == 0:
+        flagdown_continue_requested = True
+    own_snapshot = _request_flagdown_series_snapshot({
+        "flagdown_continue": flagdown_continue_requested,
+    })
+    if own_snapshot:
+        _sync_flagdown_skill_bans(own_snapshot)
+        if own_snapshot.get("match_draw"):
+            show_draw()
+            return
+        winners = own_snapshot.get("winner_ids", [])
+        if winners:
+            if str(network.player_id) in {str(winner_id) for winner_id in winners}:
+                show_victory()
+            else:
+                show_defeat()
+            return
+        if own_snapshot.get("flagdown_phase") == "pick":
+            flagdown_continue_requested = False
+            flagdown_pick_ready = False
+            flagdown_pick_view_started_at = None
+            flagdown_result_view_started_at = None
+            flagdown_pick_transition_out_started_at = None
+            _clear_flagdown_round_visuals()
+            for slot in quick_slots:
+                slot.assigned_skill = None
+            clear_selected_skill()
+            refresh_skill_inventory()
+            ScreenState = "FlagdownPickView"
+            return
+
+    display.fill((10, 17, 26))
+    round_result = own_snapshot.get("flagdown_round_result", {})
+    team_id = own_snapshot.get("team_id")
+    winning_team = round_result.get("winner_team") if isinstance(
+        round_result, dict
+    ) else None
+    round_wins = own_snapshot.get("flagdown_round_wins", {})
+    if not isinstance(round_wins, dict):
+        round_wins = {}
+    title_text, outcome_text = flagdown_result_messages(winning_team)
+    title_color = (
+        (210, 220, 230)
+        if winning_team is None
+        else (255, 220, 100) if team_id == winning_team else (235, 125, 125)
+    )
+    result_panel = pygame.Rect(0, 0, min(760, ScreenX - 48), 310)
+    result_panel.center = (ScreenX // 2, ScreenY // 2 - 24)
+    pygame.draw.rect(display, (17, 27, 39), result_panel, border_radius=16)
+    pygame.draw.rect(display, title_color, result_panel, 2, border_radius=16)
+    title = GuiFont.render(title_text, True, title_color)
+    display.blit(title, title.get_rect(center=(ScreenX // 2, result_panel.top + 44)))
+    if outcome_text:
+        outcome = KillFeedFont.render(outcome_text, True, (205, 215, 225))
+        display.blit(outcome, outcome.get_rect(center=(ScreenX // 2, result_panel.top + 82)))
+    round_result = round_result if isinstance(round_result, dict) else {}
+    progress = round_result.get("progress", {})
+    blue_progress = max(0.0, float(progress.get(0, progress.get("0", 0))))
+    red_progress = max(0.0, float(progress.get(1, progress.get("1", 0))))
+    score_y = result_panel.top + 142
+    for team_id, x, label, value in (
+        (0, result_panel.left + 42, "청팀", blue_progress),
+        (1, result_panel.centerx + 12, "홍팀", red_progress),
+    ):
+        color = FLAGDOWN_TEAM_COLORS[team_id]
+        team_label = KillFeedFont.render(f"{label}  {round_wins.get(team_id, 0)}승", True, color)
+        display.blit(team_label, (x, score_y - 24))
+        bar = pygame.Rect(x, score_y + 8, (result_panel.width - 100) // 2, 18)
+        pygame.draw.rect(display, (49, 59, 70), bar, border_radius=8)
+        max_progress = max(1.0, blue_progress, red_progress)
+        filled = bar.copy()
+        filled.width = max(2, round(bar.width * min(1.0, value / max_progress)))
+        pygame.draw.rect(display, color, filled, border_radius=8)
+        value_text = KillFeedFont.render(f"{value:.0f}%", True, (235, 240, 245))
+        display.blit(value_text, (x, score_y + 34))
+    round_score = KillFeedFont.render(
+        f"라운드 {own_snapshot.get('flagdown_round_number', 1)}  ·  시리즈 {round_wins.get(0, 0)} : {round_wins.get(1, 0)}",
+        True,
+        (240, 240, 235),
+    )
+    display.blit(round_score, round_score.get_rect(center=(ScreenX // 2, result_panel.bottom - 24)))
+    removed_skills = own_snapshot.get("flagdown_round_used_skills", [])
+    removed_text = "이번 라운드 사용으로 제외: " + (
+        " · ".join(removed_skills) if removed_skills else "사용한 스킬 없음"
+    )
+    removed_surface = KillFeedFont.render(removed_text[:100], True, (255, 205, 155))
+    display.blit(
+        removed_surface,
+        removed_surface.get_rect(center=(ScreenX // 2, result_panel.bottom + 20)),
+    )
+    remaining = "다음 라운드에 사용할 수 있는 스킬: " + (
+        " · ".join(skill for skill in FLAGDOWN_SKILL_NAMES if skill in owned_skills)
+        or "없음"
+    )
+    remaining_surface = KillFeedFont.render(remaining[:100], True, (205, 225, 235))
+    display.blit(
+        remaining_surface,
+        remaining_surface.get_rect(center=(ScreenX // 2, result_panel.bottom + 48)),
+    )
+    continue_count = int(own_snapshot.get("flagdown_result_ready_count", 0))
+    player_count = int(own_snapshot.get("flagdown_pick_player_count", 0))
+    prompt = KillFeedFont.render(
+        f"{(auto_remaining + 999) // 1000}초 후 다음 라운드 선택  ·  준비 {continue_count}/{player_count}",
+        True,
+        (235, 240, 240),
+    )
+    display.blit(prompt, prompt.get_rect(center=(ScreenX // 2, ScreenY - 34)))
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                request_game_exit()
+            elif event.key == pygame.K_SPACE:
+                flagdown_continue_requested = True
+
+
 def ExitConfirmView():
     global running, ScreenState
     display.fill((8, 12, 20))
@@ -2056,6 +2667,17 @@ def _draw_result_screen(title_text, color, elapsed):
     display.blit(title, title.get_rect(center=(ScreenX // 2, ScreenY // 2 - 60)))
     is_deathmatch_result = selected_game_mode == GAME_MODE_DEATHMATCH
     is_flagdown_result = selected_game_mode == GAME_MODE_FLAGDOWN
+    if is_flagdown_result and flagdown_round_used_skills and not match_completed:
+        removed_skills = "이번 라운드 사용으로 제외: " + " · ".join(
+            sorted(flagdown_round_used_skills)
+        )
+        removed_surface = KillFeedFont.render(
+            removed_skills[:100], True, (255, 215, 160)
+        )
+        display.blit(
+            removed_surface,
+            removed_surface.get_rect(center=(ScreenX // 2, ScreenY // 2 - 18)),
+        )
     if is_deathmatch_result:
         score_table = next(
             (info.get("kill_scores", {}) for info in server_players.values() if info.get("kill_scores") is not None),
@@ -2111,6 +2733,75 @@ def _draw_result_screen(title_text, color, elapsed):
             display.blit(score_text, (row_rect.right - 185, row_y - score_text.get_height() // 2))
             display.blit(deaths_text, (row_rect.right - 82, row_y - deaths_text.get_height() // 2))
     elif is_flagdown_result:
+        winner_ids = next(
+            (
+                info.get("winner_ids", [])
+                for info in server_players.values()
+                if info.get("winner_ids")
+            ),
+            [],
+        )
+        if match_result == "draw":
+            final_message = "무승부!"
+            final_detail = ""
+            final_color = (185, 225, 245)
+        else:
+            winner_set = {str(winner_id) for winner_id in winner_ids}
+            winning_players = [
+                (player_id, info)
+                for player_id, info in server_players.items()
+                if str(player_id) in winner_set
+            ]
+            winning_team = next(
+                (info.get("team_id") for _, info in winning_players if info.get("team_id") in (0, 1)),
+                None,
+            )
+            if winning_team in (0, 1):
+                team_candidates = [
+                    (player_id, info)
+                    for player_id, info in server_players.items()
+                    if info.get("team_id") == winning_team
+                ]
+                score_values = next(
+                    (info.get("kill_scores", {}) for info in server_players.values() if isinstance(info.get("kill_scores"), dict)),
+                    {},
+                )
+                representative_id, representative = max(
+                    team_candidates,
+                    key=lambda entry: int(
+                        score_values.get(entry[0], score_values.get(str(entry[0]), entry[1].get("kill_count", 0)))
+                    ),
+                    default=(None, {}),
+                )
+                representative_name = str(representative.get("name", "팀원"))
+                final_message = f"{'청팀' if winning_team == 0 else '홍팀'} 승리!"
+                final_detail = f"대표 선수  ·  {representative_name}"
+                final_color = FLAGDOWN_TEAM_COLORS[winning_team]
+            else:
+                final_message = "승리 팀을 확인하고 있습니다"
+                final_detail = ""
+                final_color = (235, 240, 245)
+        banner_rect = pygame.Rect(0, 0, min(760, ScreenX - 64), 94)
+        banner_rect.center = (ScreenX // 2, ScreenY // 2 + 38)
+        banner_surface = pygame.Surface(banner_rect.size, pygame.SRCALPHA)
+        pygame.draw.rect(
+            banner_surface, (10, 18, 29, 235), banner_surface.get_rect(), border_radius=14
+        )
+        pygame.draw.rect(
+            banner_surface, (*final_color, 245), banner_surface.get_rect(), 3, border_radius=14
+        )
+        display.blit(banner_surface, banner_rect)
+        final_surface = get_game_font(44).render(final_message, True, final_color)
+        display.blit(
+            final_surface,
+            final_surface.get_rect(center=(ScreenX // 2, banner_rect.centery - (10 if final_detail else 0))),
+        )
+        if final_detail:
+            detail_surface = KillFeedFont.render(final_detail, True, (235, 240, 248))
+            display.blit(
+                detail_surface,
+                detail_surface.get_rect(center=(ScreenX // 2, banner_rect.centery + 27)),
+            )
         score_table = next(
             (
                 info.get("kill_scores", {})
@@ -2152,7 +2843,7 @@ def _draw_result_screen(title_text, color, elapsed):
             )[:6]
             score_panel = pygame.Rect(
                 first_panel_x + team_id * (panel_width + panel_gap),
-                ScreenY // 2 + 48,
+                ScreenY // 2 + 115,
                 panel_width,
                 panel_height,
             )
@@ -2289,6 +2980,13 @@ def activate_quick_slot(key, reinstall=False):
         return
 
     skill_name = slot.assigned_skill
+    if selected_game_mode == GAME_MODE_FLAGDOWN and not practice_mode_active:
+        if flagdown_phase != "active":
+            system_message = "라운드 전환 중에는 스킬을 사용할 수 없습니다."
+            return
+        if skill_name in flagdown_banned_skills:
+            system_message = f"이번 세트에서 이미 사용한 스킬입니다: {skill_name}"
+            return
     if not local_match and not admin_panel.skills:
         system_message = "관리자가 스킬 사용을 제한했습니다."
         return
@@ -2414,6 +3112,13 @@ def activate_quick_slot(key, reinstall=False):
         bullets.append(spirit_bullet)
         skill_cooldowns[skill_name] = now + SPIRIT_TRIAL_COOLDOWN_MS
         break_stealth_on_attack()
+        pending_spectator_skill_events.append({
+            "skill": skill_name,
+            "x": center_x,
+            "y": center_y,
+            "target_x": target_x,
+            "target_y": target_y,
+        })
         particles.emit(
             center_x + math.cos(angle) * 38,
             center_y + math.sin(angle) * 38,
@@ -2576,6 +3281,8 @@ def activate_quick_slot(key, reinstall=False):
             "damage": SUICIDE_DAMAGE,
             "self_destruct": True,
         })
+        if selected_game_mode == GAME_MODE_FLAGDOWN and not practice_mode_active:
+            pending_flagdown_used_skills.append(skill_name)
         schedule_effect_sound(
             skill_sounds.get(skill_name),
             skill_name,
@@ -3090,6 +3797,14 @@ def request_game_exit():
 
 def toggle_inventory():
     global inventory_open, healing_inventory_open
+    if (
+        selected_game_mode == GAME_MODE_FLAGDOWN
+        and ScreenState == "GameView"
+        and flagdown_phase == "active"
+    ):
+        inventory_open = False
+        clear_selected_skill()
+        return
     inventory_open = not inventory_open
     if inventory_open:
         healing_inventory_open = False
@@ -4052,6 +4767,12 @@ def fire_stun_bullet():
 def fire_bullet():
     global system_message
     global weapon_fire_until, weapon_smoke_until
+    if (
+        selected_game_mode == GAME_MODE_FLAGDOWN
+        and not practice_mode_active
+        and flagdown_phase != "active"
+    ):
+        return
     if my_player.Hp <= 0:
         return
     if pygame.time.get_ticks() < local_stun_until:
@@ -4452,6 +5173,8 @@ def GameFrame(practice_mode: bool = False):
     global unique_supply_notice, unique_supply_notice_until
     global active_world_weather, match_completed
     global last_processed_flagdown_reward_id
+    global flagdown_round_number, flagdown_phase, flagdown_banned_skills
+    global third_weapon_id
     global practice_respawn_at
     global shield_token, stealth_token, stealth_until
     global grab_last_update_ms
@@ -4964,11 +5687,17 @@ def GameFrame(practice_mode: bool = False):
         skill_name for skill_name in FLAGDOWN_SKILL_NAMES
         if skill_name in owned_skills
     ]
+    send_data["skill_loadout"] = {
+        slot.key_name: slot.assigned_skill
+        for slot in quick_slots
+        if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
+    }
     send_data["flagdown_skill_reward_ack"] = last_processed_flagdown_reward_id
     send_data["supply_spawn_requests"] = list(pending_supply_spawn_requests)
     send_data["supply_collect_ids"] = list(pending_supply_collect_ids)
     send_data["bush_leaf_requests"] = list(pending_bush_leaf_requests)
     send_data["spectator_skill_events"] = list(pending_spectator_skill_events)
+    send_data["flagdown_used_skills"] = list(pending_flagdown_used_skills)
     send_data["weapon_effect_requests"] = list(pending_weapon_effect_requests)
     
     # ★ [정리] 총알 정보 - 이번 프레임에서 새로 발사된 총알만 전송
@@ -5046,6 +5775,7 @@ def GameFrame(practice_mode: bool = False):
             server_players = server_response
             _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
             pending_spectator_skill_events.clear()
+            pending_flagdown_used_skills.clear()
             pending_hook_launch_requests.clear()
             pending_hook_hit_requests.clear()
             pending_hook_release_requests.clear()
@@ -5619,6 +6349,50 @@ def GameFrame(practice_mode: bool = False):
                     )
                 )
                 match_elapsed_ms = int(own_snapshot.get("match_elapsed_ms", match_elapsed_ms))
+                if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode:
+                    previous_round_number = flagdown_round_number
+                    flagdown_round_number = max(
+                        1,
+                        int(own_snapshot.get("flagdown_round_number", 1)),
+                    )
+                    flagdown_phase = own_snapshot.get("flagdown_phase", "active")
+                    reported_bans = own_snapshot.get("flagdown_banned_skills", [])
+                    if isinstance(reported_bans, list):
+                        flagdown_banned_skills.clear()
+                        flagdown_banned_skills.update(
+                            skill for skill in reported_bans
+                            if skill in FLAGDOWN_SKILL_NAMES
+                        )
+                    reported_used_skills = own_snapshot.get(
+                        "flagdown_round_used_skills", []
+                    )
+                    if isinstance(reported_used_skills, list):
+                        flagdown_round_used_skills.clear()
+                        flagdown_round_used_skills.update(
+                            skill for skill in reported_used_skills
+                            if skill in FLAGDOWN_SKILL_NAMES
+                        )
+                    for banned_skill in flagdown_banned_skills:
+                        remove_skill_from_inventory(banned_skill)
+                    if flagdown_round_number != previous_round_number:
+                        third_weapon_id = None
+                        if weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS:
+                            select_weapon(main_weapon_id)
+                            weapon_state.reset_weapon_ammo(main_weapon_id)
+                        skill_cooldowns.clear()
+                        for collection in (
+                            bullets,
+                            active_bombs,
+                            active_explosions,
+                            active_black_holes,
+                            active_plasma_beams,
+                            active_mines,
+                            pending_hit_events,
+                            pending_spectator_skill_events,
+                            pending_weapon_effect_requests,
+                            wards,
+                        ):
+                            collection.clear()
                 respawn_ms_remaining = int(own_snapshot.get("respawn_ms_remaining", 0))
                 if own_snapshot.get("position_rejected"):
                     my_player.X = own_snapshot.get("posX", my_player.X)
@@ -5668,6 +6442,13 @@ def GameFrame(practice_mode: bool = False):
                     show_victory()
                 else:
                     show_defeat()
+                return
+            if (
+                selected_game_mode == GAME_MODE_FLAGDOWN
+                and own_snapshot
+                and own_snapshot.get("flagdown_phase") == "result"
+            ):
+                ScreenState = "FlagdownRoundResult"
                 return
             # ★ [정리] 서버에서 받은 플레이어 데이터 구조:
             # server_players[id] = {
@@ -7946,7 +8727,7 @@ def GameFrame(practice_mode: bool = False):
         if not isinstance(progress, dict):
             progress = {}
         team_id = own_player.get("team_id")
-        panel = pygame.Rect(0, 0, 620, 104)
+        panel = pygame.Rect(0, 0, 620, 128)
         panel.midtop = (ScreenX // 2, 18)
         panel_surface = pygame.Surface(panel.size, pygame.SRCALPHA)
         pygame.draw.rect(
@@ -7973,12 +8754,22 @@ def GameFrame(practice_mode: bool = False):
         )
         team_text = KillFeedFont.render(team_label, True, (255, 240, 190))
         display.blit(team_text, team_text.get_rect(midtop=(panel.centerx, panel.top + 4)))
+        round_number = int(own_player.get("flagdown_round_number", 1))
+        round_wins = own_player.get("flagdown_round_wins", {})
+        if not isinstance(round_wins, dict):
+            round_wins = {}
+        score_text = KillFeedFont.render(
+            f"라운드 {round_number}  ·  청팀 {round_wins.get(0, 0)} : {round_wins.get(1, 0)} 홍팀",
+            True,
+            (235, 235, 245),
+        )
+        display.blit(score_text, score_text.get_rect(midtop=(panel.centerx, panel.top + 23)))
         for index, (label, color) in enumerate((
             ("청팀", (85, 180, 255)),
             ("홍팀", (255, 105, 115)),
         )):
             value = max(0.0, min(FLAGDOWN_CAPTURE_GOAL, float(progress.get(index, 0))))
-            bar = pygame.Rect(panel.left + 24 + index * 300, panel.top + 53, 260, 16)
+            bar = flagdown_gauge_rect(panel, index)
             pygame.draw.rect(display, (45, 50, 62), bar, border_radius=5)
             fill = bar.copy()
             fill.width = round(bar.width * value / FLAGDOWN_CAPTURE_GOAL)
@@ -7987,14 +8778,14 @@ def GameFrame(practice_mode: bool = False):
             label_text = KillFeedFont.render(f"{label} {value:.0f}%", True, (245, 245, 245))
             display.blit(
                 label_text,
-                label_text.get_rect(midtop=(bar.centerx, panel.top + 29)),
+                label_text.get_rect(midtop=(bar.centerx, panel.top + 45)),
             )
         timer_text = KillFeedFont.render(
             f"남은 시간  {remaining_ms // 60000:02d}:{(remaining_ms // 1000) % 60:02d}",
             True,
             (255, 240, 190),
         )
-        display.blit(timer_text, timer_text.get_rect(midtop=(panel.centerx, panel.top + 78)))
+        display.blit(timer_text, timer_text.get_rect(midtop=(panel.centerx, panel.top + 96)))
         if my_player.Hp <= 0:
             respawn_text = KillFeedFont.render(
                 f"부활까지 {respawn_ms_remaining / 1000:.1f}초",
@@ -8020,9 +8811,12 @@ def GameFrame(practice_mode: bool = False):
                 respawn_text.get_rect(center=respawn_panel_rect.center),
             )
     if game_start_banner_until > now:
-        remaining = game_start_banner_until - now
-        game_start_banner.set_alpha(min(255, max(0, remaining * 2)))
-        display.blit(game_start_banner, game_start_banner.get_rect(center=(ScreenX // 2, 150)))
+        draw_game_start_cinematic(
+            display,
+            game_start_banner,
+            now - game_start_banner_started_at,
+            game_start_banner_duration_ms,
+        )
     unique_warning = next(
         (
             supply for supply in supply_drops
@@ -8402,6 +9196,10 @@ def draw_game_overlays(now, frame_server_players):
         )
     # ------------------ [그리기 끝] ------------------
     _draw_golden_fullscreen_effect(display, now, golden_sunset_started_at)
+    if my_player.Hp <= 0 and (
+        respawning_mode or (is_practice_mode and practice_respawn_at > 0)
+    ):
+        draw_death_overlay(display, BannerFont, now)
 
 
 def GameView():
@@ -8412,6 +9210,8 @@ def PracticeGameView():
     GameFrame(practice_mode=True)
 
 
+while running: 
+    scene_state_before = ScreenState
 cursor_before_block = None
 while running:
     display.fill((0,0,0))
@@ -8425,6 +9225,10 @@ while running:
         SettingsView()
     elif ScreenState == "LoadingView":
         LoadingView()
+    elif ScreenState == "FlagdownPickView":
+        FlagdownPickView()
+    elif ScreenState == "FlagdownRoundResult":
+        FlagdownRoundResultView()
     elif ScreenState == "GameView":
         GameView()
     elif ScreenState == "PracticeView":
@@ -8437,6 +9241,19 @@ while running:
         DrawView()
     elif ScreenState == "GameOver":
         GameOverView()
+    if ScreenState != scene_state_before:
+        scene_transition_surface = display.copy()
+        scene_transition_started_at = pygame.time.get_ticks()
+    if scene_transition_surface is not None and scene_transition_started_at is not None:
+        transition_elapsed = pygame.time.get_ticks() - scene_transition_started_at
+        transition_progress = min(
+            1.0, max(0.0, transition_elapsed / SCENE_TRANSITION_DURATION_MS)
+        )
+        scene_transition_surface.set_alpha(round(255 * (1.0 - transition_progress)))
+        display.blit(scene_transition_surface, (0, 0))
+        if transition_progress >= 1.0:
+            scene_transition_surface = None
+            scene_transition_started_at = None
     if (
         knife_hitstop_until > pygame.time.get_ticks()
         and knife_hitstop_frame is None

@@ -50,6 +50,20 @@ class GameAudioTests(unittest.TestCase):
                 self.assertTrue(path.is_file(), filename)
                 self.assertIsNotNone(sounds[sound_id])
 
+    def test_pistol_sounds_are_pitched_up_versions_of_sniper_sounds(self):
+        sounds = load_weapon_sounds()
+        self.assertAlmostEqual(
+            sounds["pistol_fire"].get_length() / sounds["sniper_fire"].get_length(),
+            1 / 1.4,
+            delta=0.02,
+        )
+        self.assertAlmostEqual(
+            sounds["pistol_reload"].get_length()
+            / sounds["sniper_reload"].get_length(),
+            1 / 1.4,
+            delta=0.02,
+        )
+
     def test_hit_sound_asset_loads_at_reduced_volume(self):
         sound = load_effect_sound("Hit.wav", 0.3)
 

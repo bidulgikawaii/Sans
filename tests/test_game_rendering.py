@@ -65,6 +65,57 @@ class GameRenderingTests(unittest.TestCase):
         self.assertEqual(large_rect.center, (160, 120))
         self.assertEqual(small_rect.center, (160, 120))
 
+    def test_game_start_cinematic_draws_expanding_intro(self):
+        surface = pygame.Surface((320, 240), pygame.SRCALPHA)
+        surface.fill((60, 70, 80, 255))
+        title = pygame.font.Font(None, 48).render("START", True, (255, 225, 120))
+
+        GameRendering.draw_game_start_cinematic(surface, title, 180, 1500)
+
+        self.assertNotEqual(surface.get_at((8, 8)), pygame.Color(60, 70, 80, 255))
+        self.assertNotEqual(surface.get_at((160, 90)), pygame.Color(60, 70, 80, 255))
+
+    def test_flagdown_result_messages_name_both_teams(self):
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(0),
+            ("청팀 승리", "홍팀 패배"),
+        )
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(1),
+            ("홍팀 승리", "청팀 패배"),
+        )
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(None),
+            ("라운드 무승부", ""),
+        )
+
+    def test_flagdown_result_auto_continue_timer_expires_after_two_seconds(self):
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 1000), 2000)
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 2999), 1)
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 3000), 0)
+
+    def test_flagdown_gauge_positions_are_swapped_by_team(self):
+        panel = pygame.Rect(100, 50, 620, 128)
+
+        blue_gauge = GameRendering.flagdown_gauge_rect(panel, 0)
+        red_gauge = GameRendering.flagdown_gauge_rect(panel, 1)
+
+        self.assertGreater(blue_gauge.left, red_gauge.left)
+        self.assertEqual(red_gauge.left, panel.left + 24)
+        self.assertEqual(blue_gauge.left, panel.left + 324)
+
+    def test_death_overlay_tints_scene_red_and_draws_header(self):
+        surface = pygame.Surface((320, 260), pygame.SRCALPHA)
+        surface.fill((100, 100, 100, 255))
+
+        GameRendering.draw_death_overlay(
+            surface, pygame.font.Font(None, 42), 400
+        )
+
+        tinted_pixel = surface.get_at((8, 8))
+        self.assertGreater(tinted_pixel.r, tinted_pixel.g)
+        self.assertEqual(surface.get_at((160, 170)).a, 255)
+
     def test_black_hole_weapon_uses_a_larger_held_display_size(self):
         self.assertGreater(
             GameRendering.held_weapon_display_size("blackhole_generator", 1),

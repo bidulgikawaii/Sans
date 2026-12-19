@@ -23,19 +23,27 @@ WEAPON_SOUND_FILES = {
     "sniper_fire": "저격총 사운드.mp3",
     "sniper_interval": "저격 발사간격 사운드.mp3",
     "sniper_reload": "저격총 장전 사운드.mp3",
+    "pistol_fire": "저격총 사운드.mp3",
+    "pistol_reload": "저격총 장전 사운드.mp3",
     "bat_equip": "현민빠따 장착.mp3",
     "bat_kill": "현민빠따 킬.mp3",
     "bat_swing": "현민빠따 휘두름.mp3",
 }
 WEAPON_FIRE_SOUND_SEQUENCES = {
+    "pistol": ("pistol_fire", None),
     "rifle": ("rifle_fire", None),
     "shotgun": ("shotgun_fire", "shotgun_interval"),
     "sniper": ("sniper_fire", "sniper_interval"),
 }
 WEAPON_RELOAD_SOUND_IDS = {
+    "pistol": "pistol_reload",
     "rifle": "rifle_reload",
     "shotgun": "shotgun_reload",
     "sniper": "sniper_reload",
+}
+PITCHED_SOUND_ALIASES = {
+    "pistol_fire": ("sniper_fire", 1.4),
+    "pistol_reload": ("sniper_reload", 1.4),
 }
 
 
@@ -56,6 +64,46 @@ def load_effect_sound(filename, volume_scale=1.0):
         return sound
     except (pygame.error, OSError) as error:
         print(f"[사운드 로드 실패] {display_filename}: {error}")
+        return None
+
+
+def pitch_shift_sound(sound, pitch_factor):
+    """Return a faster, higher-pitched copy of a decoded mixer sound."""
+    if sound is None or pitch_factor <= 0:
+        return None
+    mixer_settings = pygame.mixer.get_init()
+    if mixer_settings is None:
+        return None
+    try:
+        _frequency, mixer_format, channels = mixer_settings
+        frame_width = abs(mixer_format) // 8 * channels
+        raw_audio = sound.get_raw()
+        source_frames = len(raw_audio) // frame_width
+        output_frames = int(source_frames / pitch_factor)
+        if source_frames <= 0 or output_frames <= 0:
+            return None
+        pitched_audio = bytearray(output_frames * frame_width)
+        for output_index in range(output_frames):
+            source_index = min(
+                source_frames - 1,
+                int(output_index * pitch_factor),
+            )
+            source_start = source_index * frame_width
+            output_start = output_index * frame_width
+            pitched_audio[output_start:output_start + frame_width] = raw_audio[
+                source_start:source_start + frame_width
+            ]
+        pitched_sound = pygame.mixer.Sound(buffer=pitched_audio)
+        _sound_volume_scales[id(pitched_sound)] = _sound_volume_scales.get(
+            id(sound), 1.0
+        )
+        pitched_sound.set_volume(
+            settings["sound_volume"] * _sound_volume_scales[id(pitched_sound)]
+        )
+        _loaded_sounds.append(pitched_sound)
+        return pitched_sound
+    except (pygame.error, TypeError, ValueError, ZeroDivisionError) as error:
+        print(f"[사운드 피치 변환 실패]: {error}")
         return None
 
 
@@ -113,13 +161,17 @@ def queue_effect_sound(channel, sound, filename):
 
 
 def load_weapon_sounds():
-    return {
-        sound_id: load_effect_sound(
+    sounds = {}
+    for sound_id, filename in WEAPON_SOUND_FILES.items():
+        if sound_id in PITCHED_SOUND_ALIASES:
+            continue
+        sounds[sound_id] = load_effect_sound(
             filename,
             BAT_SOUND_VOLUME_SCALE if sound_id.startswith("bat_") else 1.0,
         )
-        for sound_id, filename in WEAPON_SOUND_FILES.items()
-    }
+    for alias, (source_id, pitch_factor) in PITCHED_SOUND_ALIASES.items():
+        sounds[alias] = pitch_shift_sound(sounds.get(source_id), pitch_factor)
+    return sounds
 
 
 def spatial_sound_volume_scale(distance):

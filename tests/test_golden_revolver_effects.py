@@ -21,11 +21,22 @@ from GoldenRevolverEffects import (
     golden_revolver_sunset_start_for_event,
     golden_revolver_tint_alpha,
     golden_target_timing,
+    create_golden_sunset_overlay,
     draw_golden_revolver_sunset,
 )
 
 
 class GoldenRevolverEffectTests(unittest.TestCase):
+    def test_sunset_overlay_is_translucent_and_warms_toward_horizon(self):
+        overlay = create_golden_sunset_overlay((8, 48))
+        top = overlay.get_at((4, 0))
+        horizon = overlay.get_at((4, 47))
+
+        self.assertGreater(top.a, 0)
+        self.assertLess(horizon.a, 255)
+        self.assertLess(top.r, top.b)
+        self.assertGreater(horizon.r, horizon.b)
+
     def test_aim_lock_moves_to_target_over_aim_duration(self):
         lock = {
             "start_x": 10,

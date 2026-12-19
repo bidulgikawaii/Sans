@@ -10,6 +10,8 @@ from Config import (
     QUICK_SLOT_GAP_X,
     QUICK_SLOT_START_X,
     QUICK_SLOT_Y,
+    FLAGDOWN_PICK_DURATION_MS,
+    FLAGDOWN_SKILL_NAMES,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SKILL_ICON_SIZE,
@@ -118,17 +120,59 @@ class SkillWindowItem:
         self.is_hovering = False
         self.is_selected = False
         self._icon_surface = None
+        self._hover_progress = 0.0
+        self._hover_updated_at = pygame.time.get_ticks()
+        self._selection_progress = 0.0
+        self._selection_glow = pygame.Surface(
+            (self.rect.width + 16, self.rect.height + 16), pygame.SRCALPHA
+        )
 
     def update(self, mouse_pos):
         self.is_hovering = self.rect.collidepoint(mouse_pos)
+        now = pygame.time.get_ticks()
+        elapsed = min(50, max(0, now - self._hover_updated_at))
+        self._hover_updated_at = now
+        target = 1.0 if self.is_hovering and self.is_owned else 0.0
+        self._hover_progress += (target - self._hover_progress) * min(
+            1.0, elapsed / 90
+        )
+        selected = self.skill_name == _ui_state.selected_skill
+        selection_target = 1.0 if selected else 0.0
+        self._selection_progress += (
+            selection_target - self._selection_progress
+        ) * min(1.0, elapsed / 110)
 
     def draw(self, surface):
         skill = SKILL_BOOK[self.skill_name]
         self.is_selected = self.skill_name == _ui_state.selected_skill
-        border_color = (255, 220, 100) if self.is_selected else (
-            (255, 255, 0) if self.is_hovering and self.is_owned else BLACK
+        hover = self._hover_progress
+        selected = self._selection_progress
+        if selected > 0.01:
+            pulse = 0.72 + 0.28 * (
+                0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 170)
+            )
+            glow_alpha = round(95 * selected * pulse)
+            self._selection_glow.fill((0, 0, 0, 0))
+            glow_rect = self._selection_glow.get_rect()
+            pygame.draw.circle(
+                self._selection_glow,
+                (255, 190, 65, glow_alpha // 2),
+                glow_rect.center,
+                min(glow_rect.width, glow_rect.height) // 2 - 1,
+                width=5,
+            )
+            surface.blit(
+                self._selection_glow,
+                self._selection_glow.get_rect(center=self.rect.center),
+            )
+        border_color = (
+            (255, 220, 100)
+            if self.is_selected
+            else tuple(round(channel * hover) for channel in (255, 235, 125))
+            if hover
+            else BLACK
         )
-        border_width = 3 if self.is_hovering or self.is_selected else 2
+        border_width = 2 + round(2 * hover) if hover else 2
         if self._icon_surface is None:
             icon_surface = pygame.Surface(self.rect.size, pygame.SRCALPHA)
             if _ui_state.skill_slot_image:
@@ -148,9 +192,23 @@ class SkillWindowItem:
                 icon_surface.blit(text, text.get_rect(center=icon_surface.get_rect().center))
             self._icon_surface = icon_surface
         self._icon_surface.set_alpha(255 if self.is_owned else INVENTORY_ITEM_ALPHA)
-        surface.blit(self._icon_surface, self.rect)
-        
-        pygame.draw.rect(surface, border_color, self.rect, border_width, border_radius=5)
+        if selected > 0.01:
+            icon_size = round(self.rect.width * (1 + 0.1 * selected))
+            selected_icon = pygame.transform.smoothscale(
+                self._icon_surface, (icon_size, icon_size)
+            )
+            surface.blit(selected_icon, selected_icon.get_rect(center=self.rect.center))
+        else:
+            surface.blit(self._icon_surface, self.rect)
+
+        selected_border_width = border_width + round(2 * selected)
+        pygame.draw.rect(
+            surface,
+            border_color,
+            self.rect.inflate(round(4 * selected), round(4 * selected)),
+            selected_border_width,
+            border_radius=5,
+        )
 
 
 class QuickSlot:
@@ -159,14 +217,27 @@ class QuickSlot:
         self.key_name = key_name
         self.assigned_skill = None
         self.is_hovering = False
+        self._hover_progress = 0.0
+        self._hover_updated_at = pygame.time.get_ticks()
         self.equip_particles = []
 
     def update(self, mouse_pos):
         self.is_hovering = self.rect.collidepoint(mouse_pos)
+        now = pygame.time.get_ticks()
+        elapsed = min(50, max(0, now - self._hover_updated_at))
+        self._hover_updated_at = now
+        target = 1.0 if self.is_hovering else 0.0
+        self._hover_progress += (target - self._hover_progress) * min(
+            1.0, elapsed / 90
+        )
 
     def draw(self, surface):
-        border_color = (255, 255, 100) if self.is_hovering else WHITE
-        border_width = 3 if self.is_hovering else 2
+        hover = self._hover_progress
+        border_color = tuple(
+            round(base + (highlight - base) * hover)
+            for base, highlight in zip(WHITE, (255, 240, 130))
+        )
+        border_width = 2 + round(2 * hover)
         if _ui_state.quick_slot_image:
             surface.blit(_ui_state.quick_slot_image, self.rect)
         else:
@@ -311,7 +382,13 @@ def assign_skill_to_quick_slot(slot, skill_name):
         None,
     )
     if duplicate_slot:
-        return False
+        previous_skill = slot.assigned_skill
+        slot.assigned_skill = skill_name
+        duplicate_slot.assigned_skill = previous_skill
+        slot.emit_equip_particles(SKILL_BOOK[skill_name].color)
+        if previous_skill in SKILL_BOOK:
+            duplicate_slot.emit_equip_particles(SKILL_BOOK[previous_skill].color)
+        return True
 
     # 실제 스킬 장착 상태를 바꾸는 지점입니다.
     slot.assigned_skill = skill_name
@@ -349,6 +426,18 @@ def bind_selected_skill(key_name):
 def clear_selected_skill():
     _ui_state.selected_skill = None
 
+
+def get_selected_skill():
+    return _ui_state.selected_skill
+
+
+def set_selected_skill(skill_name):
+    _ui_state.selected_skill = (
+        skill_name
+        if skill_name in owned_skills and skill_name in FLAGDOWN_SKILL_NAMES
+        else None
+    )
+
 mouse_pos = (0, 0)
 system_message = "I를 눌러 인벤토리를 열고, 보유 스킬을 선택한 뒤 Q/E/T로 장착하세요."
 
@@ -358,6 +447,71 @@ def draw_skill_panel(surface):
         surface.blit(_ui_state.skill_panel_image, SKILL_PANEL_RECT)
     else:
         pygame.draw.rect(surface, (30, 30, 50), SKILL_PANEL_RECT, border_radius=10)
+
+
+def flagdown_pick_control_rects(screen_width, screen_height):
+    hint_rect = pygame.Rect(0, 0, 1000, 28)
+    hint_rect.center = (screen_width // 2, screen_height - 365)
+    ready_rect = pygame.Rect(0, 0, 300, 64)
+    ready_rect.center = (screen_width // 2, screen_height - 302)
+    return hint_rect, ready_rect
+
+
+def flagdown_skill_card_rects(screen_width, screen_height, skill_names):
+    columns = min(3, len(skill_names))
+    if columns == 0:
+        return {}
+    card_width, card_height = 220, 118
+    gap_x, gap_y = 18, 16
+    rows = (len(skill_names) + columns - 1) // columns
+    grid_width = columns * card_width + (columns - 1) * gap_x
+    grid_height = rows * card_height + (rows - 1) * gap_y
+    left = (screen_width - grid_width) // 2
+    top = screen_height // 2 - 285
+    return {
+        skill_name: pygame.Rect(
+            left + (index % columns) * (card_width + gap_x),
+            top + (index // columns) * (card_height + gap_y),
+            card_width,
+            card_height,
+        )
+        for index, skill_name in enumerate(skill_names)
+    }
+
+
+def flagdown_pick_remaining_ms(started_at, now):
+    return max(0, FLAGDOWN_PICK_DURATION_MS - max(0, now - started_at))
+
+
+def complete_flagdown_loadout(loadout, banned_skills):
+    completed = {
+        slot_name: skill_name
+        for slot_name, skill_name in loadout.items()
+        if slot_name in ("Q", "E", "T")
+        and skill_name in FLAGDOWN_SKILL_NAMES
+        and skill_name not in banned_skills
+    }
+    if not completed:
+        available = [
+            skill_name
+            for skill_name in FLAGDOWN_SKILL_NAMES
+            if skill_name not in banned_skills
+        ]
+        for slot_name, skill_name in zip(
+            ("Q", "E", "T"), random.sample(available, min(3, len(available)))
+        ):
+            completed[slot_name] = skill_name
+        return completed
+
+    remaining = [
+        skill_name
+        for skill_name in FLAGDOWN_SKILL_NAMES
+        if skill_name not in banned_skills and skill_name not in completed.values()
+    ]
+    for slot_name in ("Q", "E", "T"):
+        if slot_name not in completed and remaining:
+            completed[slot_name] = remaining.pop(0)
+    return completed
 
 
 def draw_skill_inventory(surface, mouse_pos, is_open):
@@ -386,12 +540,12 @@ def draw_skill_inventory(surface, mouse_pos, is_open):
     return hovered_skill
 
 
-def draw_skill_tooltip(surface, mouse_pos, skill_name):
+def draw_skill_tooltip(surface, mouse_pos, skill_name, extra_lines=()):
     if skill_name is None:
         return
     skill = SKILL_BOOK[skill_name]
     font = get_small_font()
-    lines = [f"{skill.name}", f"공격력: {skill.Power}", skill.Ability]
+    lines = [f"{skill.name}", f"공격력: {skill.Power}", skill.Ability, *extra_lines]
     rendered = [font.render(line, True, WHITE) for line in lines]
     padding = 10
     width = max(text.get_width() for text in rendered) + padding * 2

@@ -100,6 +100,39 @@ def golden_revolver_sunset_start_for_event(now_ms, event_age_ms):
     return max(0, now_ms - max(0, event_age_ms))
 
 
+def create_golden_sunset_overlay(size):
+    width, height = size
+    overlay = pygame.Surface(size, pygame.SRCALPHA)
+    palette = (
+        (42, 30, 78),
+        (105, 42, 99),
+        (186, 55, 77),
+        (238, 91, 55),
+        (255, 169, 74),
+    )
+    band_count = min(48, height)
+    for band in range(band_count):
+        progress = band / max(1, band_count - 1)
+        blend = progress * (len(palette) - 1)
+        color_index = min(len(palette) - 2, int(blend))
+        color_mix = blend - color_index
+        color = tuple(
+            round(
+                palette[color_index][channel] * (1 - color_mix)
+                + palette[color_index + 1][channel] * color_mix
+            )
+            for channel in range(3)
+        )
+        top = band * height // band_count
+        bottom = (band + 1) * height // band_count
+        pygame.draw.rect(
+            overlay,
+            (*color, round(96 + 24 * progress)),
+            (0, top, width, max(1, bottom - top)),
+        )
+    return overlay
+
+
 def draw_golden_revolver_sunset(surface, overlay, started_at, now_ms):
     alpha = golden_revolver_sunset_alpha(started_at, now_ms)
     if not alpha:

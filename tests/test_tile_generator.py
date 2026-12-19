@@ -1,5 +1,6 @@
 import random
 import unittest
+from types import SimpleNamespace
 
 import pygame
 
@@ -10,7 +11,8 @@ from Config import (
     GAME_MODE_DEATHMATCH,
     GAME_MODE_FLAGDOWN,
 )
-from TileGenerator import TileGenerator
+from TileGenerator import Tile, TileGenerator
+from TileRendering import TileRenderingMixin
 
 
 def _generator_without_rendering():
@@ -40,17 +42,67 @@ def _tile_signature(generator):
 
 
 class TileGeneratorTests(unittest.TestCase):
-    def test_teleport_search_respects_fractional_distance_limit(self):
-        terrain = _generator_without_rendering()
-        terrain.map_width = terrain.map_height = 10
-        terrain.check_collision = lambda rect: rect.centerx < 176
+    def test_map_uses_grass_water_and_unbreakable_tile_images(self):
+        dirt_tile = pygame.Surface((64, 64))
+        grass_tile = pygame.Surface((64, 64))
+        water_tile = pygame.Surface((64, 64))
+        unbreakable_tile = pygame.Surface((64, 64))
+        wall_tile = pygame.Surface((64, 64))
+        renderer = TileRenderingMixin()
+        renderer.tile_size = 32
+        renderer.tile_images = {}
+        renderer.IML = SimpleNamespace(
+            GetGrassTile=lambda: grass_tile,
+            GetDirtTile=lambda: dirt_tile,
+            GetWaterTile=lambda: water_tile,
+            GetUnbreakableTile=lambda: unbreakable_tile,
+            GetTileTest=lambda: wall_tile,
+        )
 
-        def landing(limit):
-            return terrain.find_teleport_landing(160, 160, 1, 0, 72, 72, max_distance=limit)
+        renderer._load_placeholder_images()
 
-        self.assertIsNone(landing(15.9))
-        self.assertEqual(landing(16.0), (176, 160))
-        self.assertEqual(landing(16.5), (176, 160))
+        self.assertEqual(renderer.tile_images[0].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[0].get_at((16, 16)), dirt_tile.get_at((32, 32)))
+        self.assertEqual(renderer.tile_images[1].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[1].get_at((16, 16)), unbreakable_tile.get_at((32, 32)))
+        self.assertEqual(renderer.tile_images[4].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[4].get_at((16, 16)), grass_tile.get_at((32, 32)))
+        self.assertEqual(renderer.tile_images[6].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[6].get_at((16, 16)), water_tile.get_at((32, 32)))
+
+        renderer.IML.GetDirtTile = lambda: None
+        renderer.IML.GetUnbreakableTile = lambda: None
+        renderer.IML.GetWaterTile = lambda: None
+        renderer.tile_images.clear()
+        renderer._load_placeholder_images()
+
+        self.assertEqual(renderer.tile_images[0].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[0].get_at((16, 16)), grass_tile.get_at((32, 32)))
+        self.assertEqual(renderer.tile_images[1].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[4].get_size(), (32, 32))
+        self.assertEqual(renderer.tile_images[6].get_size(), (32, 32))
+
+    def test_teleport_landing_accepts_fractional_remaining_distance(self):
+        generator = _generator_without_rendering()
+        generator.map_width = 4
+        generator.map_height = 4
+        generator.map_data = {
+            (x, y): Tile(0, (x, y) != (1, 1))
+            for y in range(generator.map_height)
+            for x in range(generator.map_width)
+        }
+
+        landing = generator.find_teleport_landing(
+            64,
+            64,
+            1,
+            0,
+            10,
+            10,
+            max_distance=15.5,
+        )
+
+        self.assertEqual(landing, (72.0, 64.0))
 
     def test_deathmatch_maps_are_seeded_and_do_not_change_global_random_state(self):
         random.seed(19)

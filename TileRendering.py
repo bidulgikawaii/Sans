@@ -8,16 +8,28 @@ import pygame
 class TileRenderingMixin:
     def _load_placeholder_images(self):
         """맵의 각 타일 종류에 사용할 Surface를 준비합니다."""
-        floor = self.IML.GetGrassTile()
+        floor = self.IML.GetDirtTile()
+        if floor is None:
+            floor = self.IML.GetGrassTile()
+        if floor.get_size() != (self.tile_size, self.tile_size):
+            floor = pygame.transform.smoothscale(
+                floor, (self.tile_size, self.tile_size)
+            )
         self.tile_images[0] = floor
 
-        wall = pygame.Surface((self.tile_size, self.tile_size))
-        wall_texture = pygame.transform.scale(
-            self.IML.GetTileTest(),
-            (self.tile_size, self.tile_size),
-        )
-        wall.fill((140, 180, 130))
-        wall.blit(wall_texture, (0, 0))
+        wall = self.IML.GetUnbreakableTile()
+        if wall is None:
+            wall = pygame.Surface((self.tile_size, self.tile_size))
+            wall_texture = pygame.transform.scale(
+                self.IML.GetTileTest(),
+                (self.tile_size, self.tile_size),
+            )
+            wall.fill((140, 180, 130))
+            wall.blit(wall_texture, (0, 0))
+        elif wall.get_size() != (self.tile_size, self.tile_size):
+            wall = pygame.transform.smoothscale(
+                wall, (self.tile_size, self.tile_size)
+            )
         self.tile_images[1] = wall
 
         door = pygame.Surface((self.tile_size, self.tile_size))
@@ -48,13 +60,19 @@ class TileRenderingMixin:
         )
         self.tile_images[3] = treasure
 
-        bush = pygame.Surface((self.tile_size, self.tile_size), pygame.SRCALPHA)
-        center = self.tile_size // 2
-        pygame.draw.circle(bush, (45, 105, 45), (center, center), max(5, self.tile_size // 3))
-        for angle in range(0, 360, 45):
-            direction = pygame.Vector2(1, 0).rotate(angle)
-            tip = pygame.Vector2(center, center) + direction * (self.tile_size * 0.45)
-            pygame.draw.line(bush, (120, 190, 90), (center, center), tip, 2)
+        bush = self.IML.GetGrassTile()
+        if bush is None:
+            bush = pygame.Surface((self.tile_size, self.tile_size), pygame.SRCALPHA)
+            center = self.tile_size // 2
+            pygame.draw.circle(bush, (45, 105, 45), (center, center), max(5, self.tile_size // 3))
+            for angle in range(0, 360, 45):
+                direction = pygame.Vector2(1, 0).rotate(angle)
+                tip = pygame.Vector2(center, center) + direction * (self.tile_size * 0.45)
+                pygame.draw.line(bush, (120, 190, 90), (center, center), tip, 2)
+        elif bush.get_size() != (self.tile_size, self.tile_size):
+            bush = pygame.transform.smoothscale(
+                bush, (self.tile_size, self.tile_size)
+            )
         self.tile_images[4] = bush
 
         rune = pygame.Surface((self.tile_size, self.tile_size), pygame.SRCALPHA)
@@ -83,10 +101,16 @@ class TileRenderingMixin:
         pygame.draw.line(chair, (100, 55, 30), (self.tile_size - 11, 27), (self.tile_size - 8, self.tile_size - 3), 3)
         self.tile_images[8] = chair
 
-        water = pygame.Surface((self.tile_size, self.tile_size), pygame.SRCALPHA)
-        water.fill((45, 145, 205, 210))
-        pygame.draw.line(water, (150, 225, 255), (4, self.tile_size // 3), (self.tile_size - 4, self.tile_size // 3), 2)
-        pygame.draw.line(water, (100, 205, 245), (8, self.tile_size * 2 // 3), (self.tile_size - 6, self.tile_size * 2 // 3), 2)
+        water = self.IML.GetWaterTile()
+        if water is None:
+            water = pygame.Surface((self.tile_size, self.tile_size), pygame.SRCALPHA)
+            water.fill((45, 145, 205, 210))
+            pygame.draw.line(water, (150, 225, 255), (4, self.tile_size // 3), (self.tile_size - 4, self.tile_size // 3), 2)
+            pygame.draw.line(water, (100, 205, 245), (8, self.tile_size * 2 // 3), (self.tile_size - 6, self.tile_size * 2 // 3), 2)
+        elif water.get_size() != (self.tile_size, self.tile_size):
+            water = pygame.transform.smoothscale(
+                water, (self.tile_size, self.tile_size)
+            )
         self.tile_images[6] = water
 
     def _build_world_surface(self):

@@ -596,9 +596,9 @@ class MainScreenRenderer:
             roster_top = team_top + (76 if compact else 92)
             row_step = 21 if compact else 28
             roster_columns = (
-                (0, "청팀", (90, 180, 255)),
-                (None, "대기 인원", (205, 215, 230)),
                 (1, "홍팀", (255, 110, 125)),
+                (None, "대기 인원", (205, 215, 230)),
+                (0, "청팀", (90, 180, 255)),
             )
             team_players = {
                 team_id: [

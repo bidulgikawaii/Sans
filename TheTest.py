@@ -1660,6 +1660,14 @@ def begin_lobby_join(mode):
         _reconnect_lobby()
 
 
+def _recover_match_connection():
+    admin_panel.reset()
+    reset_match_state()
+    begin_lobby_join(selected_game_mode)
+    if not isinstance(network.client, OfflineClient):
+        _reconnect_lobby()
+
+
 def start_practice_match():
     global ScreenState, selected_game_mode, debug_mode, local_match
     global game_start_banner_until, game_start_banner_started_at
@@ -1876,8 +1884,6 @@ def LoadingView():
                 game_start_banner_started_at + game_start_banner_duration_ms
             )
             ScreenState = "GameView"
-        game_start_banner_until = pygame.time.get_ticks() + 2000
-        ScreenState = "GameView"
         return
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
@@ -2069,26 +2075,30 @@ def _local_snapshot():
 def _request_flagdown_series_snapshot(request_fields):
     global server_players
     try:
-        network.client.sendall(pickle.dumps({
+        network.client.sendall(protocol.dumps({
             "type": "spectator_snapshot",
             **request_fields,
         }))
         response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
-        if not all(isinstance(player, dict) for player in response.values()):
-            return {}
+        if not isinstance(response.get(network.player_id), dict) or not all(
+            isinstance(player, dict) for player in response.values()
+        ):
+            raise ValueError("플래그다운 참가자 정보가 없습니다.")
         server_players = response
-        return _local_snapshot()
+        own = _local_snapshot()
+        admin_panel.sync(own, pygame.time.get_ticks())
+        return own
     except (
         OSError,
         EOFError,
-        pickle.PickleError,
         KeyError,
         TypeError,
         ValueError,
         OverflowError,
     ) as error:
         print(f"플래그다운 라운드 동기화 오류: {error}")
-        return {}
+        _recover_match_connection()
+        return None
 
 
 def _sync_flagdown_skill_bans(snapshot):
@@ -2133,7 +2143,19 @@ def _get_flagdown_pick_card_background(size):
 
 
 def _clear_flagdown_round_visuals():
+    global grab_hook, local_hook_pull_owner_id, pending_reverse_shot
+    grab_hook = GrabHook()
+    local_hook_pull_owner_id = None
+    pending_reverse_shot = None
     for collection in (
+        pending_hook_hit_requests,
+        pending_hook_launch_requests,
+        pending_hook_release_requests,
+        pending_mine_placements,
+        pending_mine_removal_requests,
+        pending_supply_collect_ids,
+        pending_supply_spawn_requests,
+        remote_grab_effects,
         bullets,
         remote_bullets,
         active_bombs,
@@ -2154,6 +2176,7 @@ def _clear_flagdown_round_visuals():
 
 
 def FlagdownPickView():
+    global running, system_message
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
     global flagdown_pick_fade_surface, flagdown_pick_card_hover
@@ -2175,6 +2198,8 @@ def FlagdownPickView():
         "skill_loadout": loadout,
         "flagdown_pick_ready": flagdown_pick_ready,
     })
+    if own_snapshot is None:
+        return
     if own_snapshot:
         _sync_flagdown_skill_bans(own_snapshot)
         if own_snapshot.get("match_draw"):
@@ -2482,6 +2507,7 @@ def FlagdownPickView():
 
 
 def FlagdownRoundResultView():
+    global running
     global ScreenState, flagdown_continue_requested, flagdown_pick_ready
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
     global flagdown_result_view_started_at
@@ -2495,6 +2521,8 @@ def FlagdownRoundResultView():
     own_snapshot = _request_flagdown_series_snapshot({
         "flagdown_continue": flagdown_continue_requested,
     })
+    if own_snapshot is None:
+        return
     if own_snapshot:
         _sync_flagdown_skill_bans(own_snapshot)
         if own_snapshot.get("match_draw"):
@@ -5027,6 +5055,7 @@ def handle_game_events(online):
 
 
 def spectator_frame():
+    global ScreenState
     global server_players, match_completed, selected_game_mode, local_match, debug_mode
 
     if local_match:
@@ -5112,13 +5141,8 @@ def spectator_frame():
         ValueError,
         OverflowError,
     ) as error:
-        admin_panel.reset()
         print(f"관전 네트워크 데이터/통신 오류: {error}")
-        if reconnect_to_server():
-            reset_match_state()
-            local_match = False
-            network.last_lobby_request_at = 0
-            ScreenState = "LoadingView"
+        _recover_match_connection()
         return
 
     MiniMapRenderer.draw_spectator(
@@ -5155,7 +5179,7 @@ def GameFrame(practice_mode: bool = False):
     global golden_sunset_started_at
     global knife_hitstop_until, knife_hitstop_frame
     global ScreenState, CameraPosX, CameraPosY, AimCameraPosX, AimCameraPosY, Weapon_Angle, vision_angle, Weapon_Pos, match_result, local_stun_until, zone_elapsed_ms
-    global screen_shake, server_players, bullets, remote_bullets, MousePos, system_message, kill_feed
+    global screen_shake, server_players, bullets, remote_bullets, system_message, kill_feed
     global vision_shape_override, vision_skill_until, local_match
     global active_bombs, active_explosions, active_black_holes, active_plasma_beams
     global active_mines, healing_item_count
@@ -6466,15 +6490,9 @@ def GameFrame(practice_mode: bool = False):
         ValueError,
         OverflowError,
     ) as e:
-        admin_panel.reset()
         print(f"네트워크 데이터/통신 오류: {type(e).__name__}")
-        if reconnect_to_server():
-            reset_match_state()
-            local_match = False
-            network.last_lobby_request_at = 0
-            ScreenState = "LoadingView"
-            return
-
+        _recover_match_connection()
+        return
 
     sync_now = pygame.time.get_ticks()
     skill_cooldowns[REVERSE_SKILL_NAME] = sync_now + reverse_view.get("reverse_cooldown_ms", 0)
@@ -8642,7 +8660,7 @@ def GameFrame(practice_mode: bool = False):
     for slot in quick_slots:
         slot.update(MousePos)
     if not hud_visible:
-        draw_game_overlays(now, frame_server_players)
+        draw_game_overlays(now, frame_server_players, respawning_mode, is_practice_mode)
         return
     if minimap_visible:
         MiniMapRenderer.draw(
@@ -9158,10 +9176,10 @@ def GameFrame(practice_mode: bool = False):
             zone_status,
             zone_color,
         )
-    draw_game_overlays(now, frame_server_players)
+    draw_game_overlays(now, frame_server_players, respawning_mode, is_practice_mode)
 
 
-def draw_game_overlays(now, frame_server_players):
+def draw_game_overlays(now, frame_server_players, respawning_mode, is_practice_mode):
     if hurt_flash_started_at:
         elapsed = now - hurt_flash_started_at
         hurt_image = IML.GetHurtImage()
@@ -9210,10 +9228,9 @@ def PracticeGameView():
     GameFrame(practice_mode=True)
 
 
-while running: 
-    scene_state_before = ScreenState
 cursor_before_block = None
 while running:
+    scene_state_before = ScreenState
     display.fill((0,0,0))
     if ScreenState == "MainView":
         MainView()

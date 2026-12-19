@@ -216,10 +216,9 @@ class WeaponState:
             return
         self.unlimited_ammo = enabled
         self._unlimited_rounds_fired.clear()
-        if not enabled:
-            self.reloading = False
-            self.reload_started_at = 0.0
-            self.reload_finished_at = 0.0
+        self.reloading = False
+        self.reload_started_at = 0.0
+        self.reload_finished_at = 0.0
 
     def set_infinite_reserve(self, enabled):
         self.infinite_reserve = bool(enabled)
@@ -318,6 +317,8 @@ class WeaponState:
                 not self.config.projectile
                 or self.config.magazine_size <= 0
                 or self.config.reload_time <= 0
+                or self.magazine_ammo <= 0
+                or not self._unlimited_rounds_fired.get(self.weapon_id, 0)
             ):
                 return False
             now = time.monotonic()

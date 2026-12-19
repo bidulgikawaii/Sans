@@ -13,7 +13,8 @@ class SoundRangeMeshTests(unittest.TestCase):
 
         self.assertEqual(surface.get_at((1200, 1020))[:3], (80, 220, 150))
         self.assertEqual(surface.get_at((1650, 1200))[:3], (245, 205, 85))
-        self.assertEqual(surface.get_at((2100, 1200))[:3], (235, 115, 95))
+        self.assertEqual(surface.get_at((1820, 1200))[:3], (235, 115, 95))
+        self.assertEqual(surface.get_at((2100, 1200))[:3], (0, 0, 0))
 
 
 if __name__ == "__main__":

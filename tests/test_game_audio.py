@@ -102,9 +102,10 @@ class GameAudioTests(unittest.TestCase):
     def test_spatial_sound_volume_has_three_distance_tiers_and_outer_cutoff(self):
         self.assertEqual(spatial_sound_volume_scale(300), 1.0)
         self.assertEqual(spatial_sound_volume_scale(500), 0.62)
-        self.assertEqual(spatial_sound_volume_scale(900), 0.3)
-        self.assertEqual(spatial_sound_volume_scale(1080), 0.3)
-        self.assertEqual(spatial_sound_volume_scale(1081), 0.0)
+        self.assertEqual(GameAudio.SPATIAL_SOUND_RADII, (360, 520, 720))
+        for radius, inside, outside in ((360, 1.0, 0.62), (520, 0.62, 0.3), (720, 0.3, 0.0)):
+            self.assertEqual(spatial_sound_volume_scale(radius), inside)
+            self.assertEqual(spatial_sound_volume_scale(radius + 1), outside)
 
     def test_effect_volume_respects_bat_and_distance_scales(self):
         class FakeSound:

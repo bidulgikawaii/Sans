@@ -16,9 +16,9 @@ from MineMechanics import (
 
 class MineMechanicsTests(unittest.TestCase):
     def test_mine_detonation_delay_is_shortened(self):
-        self.assertEqual(MINE_TRIGGER_DELAY_MS, 600)
+        self.assertEqual(MINE_TRIGGER_DELAY_MS, 300)
         self.assertEqual(MINE_ARM_DELAY_MS, 0)
-        self.assertGreater(MINE_DAMAGE, 10)
+        self.assertEqual(MINE_DAMAGE, 10)
 
     def test_mine_flashes_for_delay_before_detonating(self):
         mine = {"armed_at": 100}

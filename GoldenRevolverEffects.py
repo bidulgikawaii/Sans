@@ -31,9 +31,9 @@ def aim_lock_position(lock, now_ms):
 def golden_target_timing(target_index, target_count):
     target_count = max(1, target_count)
     target_index = min(target_count - 1, max(0, target_index))
-    interval_ms = max(1, AIM_DURATION_MS // target_count)
-    sequence_step_ms = interval_ms + GOLDEN_BULLET_FIRE_INTERVAL_MS
-    return target_index * sequence_step_ms, interval_ms
+    start = target_index * AIM_DURATION_MS // target_count
+    end = (target_index + 1) * AIM_DURATION_MS // target_count
+    return start, max(1, end - start)
 
 
 def golden_bullet_release_delay(target_index):

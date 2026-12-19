@@ -24,9 +24,11 @@ def _finite(value):
 
 def _restore_team_keys(obj):
     # JSON object keys are strings. Existing team lookups use integers.
-    for field in ("team_counts", "flagdown_progress"):
+    for field in ("team_counts", "flagdown_progress", "flagdown_round_wins"):
         if isinstance(obj.get(field), dict):
             obj[field] = {int(k): v for k, v in obj[field].items() if k in ("0", "1")}
+    if "round" in obj and "winner_team" in obj and isinstance(obj.get("progress"), dict):
+        obj["progress"] = {int(k): v for k, v in obj["progress"].items() if k in ("0", "1")}
     return obj
 
 

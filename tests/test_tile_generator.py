@@ -104,6 +104,18 @@ class TileGeneratorTests(unittest.TestCase):
 
         self.assertEqual(landing, (72.0, 64.0))
 
+    def test_teleport_search_respects_fractional_distance_limit(self):
+        terrain = _generator_without_rendering()
+        terrain.map_width = terrain.map_height = 10
+        terrain.check_collision = lambda rect: rect.centerx < 176
+
+        def landing(limit):
+            return terrain.find_teleport_landing(160, 160, 1, 0, 72, 72, max_distance=limit)
+
+        self.assertIsNone(landing(15.9))
+        self.assertEqual(landing(16.0), (176, 160))
+        self.assertEqual(landing(16.5), (176, 160))
+
     def test_deathmatch_maps_are_seeded_and_do_not_change_global_random_state(self):
         random.seed(19)
         random_state = random.getstate()

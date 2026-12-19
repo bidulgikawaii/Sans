@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import Server
 from AdminAuth import encode_code, load_security
-from Config import GAME_MODE_DEATHMATCH as MODE, GAME_MODE_FLAGDOWN, GAME_MODE_DEBUG
+from Config import FLAGDOWN_SKILL_NAMES, GAME_MODE_DEATHMATCH as MODE, GAME_MODE_FLAGDOWN, GAME_MODE_DEBUG
 from Lobby import LobbyState
 from NetworkProtocol import ADMIN_VERSION, FramedSocket, dumps, loads
 from TileGenerator import Tile
@@ -433,6 +433,14 @@ class AdminTLSTests(unittest.TestCase):
         with Server.player_lock:
             Server.lobby.start_at[mode] = time.monotonic() - 1
             self.assertTrue(Server.lobby.status(aid)["started"])
+            Server.lobby.started_at[mode] -= 300
+        pick = dict(type="spectator_snapshot", flagdown_pick_ready=True,
+                    skill_loadout=dict(zip("QET", FLAGDOWN_SKILL_NAMES)))
+        for pid, client in ((aid, a), (bid, b), (cid, c)):
+            view = self.send(client, **pick)[pid]
+            self.assertEqual(view["flagdown_phase"], "active" if pid == cid else "pick")
+            self.assertEqual(view["flagdown_round_wins"], {0: 0, 1: 0})
+            self.assertIn("control", view)
         frame = dict(angle=0, posX=300, posY=300, hp=100)
         self.send(a, type="admin", seq=1, action="login", code=self.code)
         self.assertEqual(self.send(a, type="admin", seq=2, action="cast")["result"], "cast")
@@ -467,6 +475,37 @@ class AdminTLSTests(unittest.TestCase):
         self.assertNotIn("REVERSE_MOVEMENT", expired.get("status_effects", {}))
         self.assertGreater(expired["posX"], 360)
         self.assertFalse(self.send(a, **frame)[aid]["control"]["admin"])
+
+        with Server.player_lock:
+            events = Server.match_events[mode]
+            events["flagdown_progress"] = {0: 100, 1: 0}
+        result = self.send(a, **frame)[aid]
+        self.assertEqual(result["flagdown_phase"], "result")
+        self.assertEqual(result["flagdown_round_result"]["progress"][0], 100)
+        for client in (a, b, c):
+            self.send(client, type="spectator_snapshot", flagdown_continue=True)
+        for client in (a, b, c):
+            self.send(client, **pick)
+        with Server.player_lock:
+            series = events["flagdown_series"]
+            self.assertEqual(series["phase"], "reveal")
+            series["pick_reveal_started_at"] -= 4
+        second = self.send(a, type="spectator_snapshot")[aid]
+        self.assertEqual(second["flagdown_phase"], "active")
+        self.assertEqual(second["flagdown_round_number"], 2)
+        self.assertEqual(second["flagdown_round_wins"], {0: 1, 1: 0})
+        self.assertEqual(second["reverse_cooldown_ms"], 0)
+        with Server.player_lock:
+            events["flagdown_progress"] = {0: 0, 1: 100}
+        self.assertEqual(self.send(a, **frame)[aid]["flagdown_phase"], "result")
+        for client, thread in zip((b, c), self.threads[1:]):
+            client.close()
+            thread.join(3)
+        last = self.send(a, type="spectator_snapshot")[aid]
+        self.assertEqual(last["winner_ids"], [aid])
+        # The handler finishes cleanup after sending the result. Wait for its next reply.
+        self.assertEqual(self.send(a, type="lobby_leave")["type"], "lobby_left")
+        self.assertFalse(Server.lobby.started[mode])
 
     def test_session_skill_and_disconnect(self):
         aid, a = self.connect()

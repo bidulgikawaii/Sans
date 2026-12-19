@@ -215,6 +215,10 @@ def reset_match_events(mode):
 
 
 def reset_flagdown_round(events, series, now):
+    events["control"].clear()
+    events["reverse"] = ReverseRound()
+    events["armed_bombs"].clear()
+    events["scythe_marks"].clear()
     events["flagdown_progress"] = {0: 0.0, 1: 0.0}
     events["flagdown_updated_at"] = now
     for collection_name in (
@@ -240,6 +244,9 @@ def reset_flagdown_round(events, series, now):
         player = players.get(player_id)
         if player is None:
             continue
+        player["hook_pull"] = None
+        player["active_grab_hook_id"] = None
+        player["grab_hook_cooldown_until"] = 0.0
         player["third_weapon_id"] = None
         if player.get("weapon_id") in SPECIAL_CRATE_WEAPONS:
             player["weapon_id"] = DEFAULT_WEAPON_ID
@@ -337,15 +344,23 @@ def update_position(pid, mode, packet, now):
     player["position_rejected"] = corrected
 
 
+def match_time_expired(mode, now):
+    if mode == GAME_MODE_FLAGDOWN:
+        series = match_events[mode]["flagdown_series"]
+        if not series or series["phase"] != "active":
+            return True
+        return (now - series["round_started_at"]) * 1000 >= series["round_duration_ms"]
+    start = lobby.started_at[mode]
+    return mode == GAME_MODE_DEATHMATCH and start is not None and (now - start) * 1000 >= DEATHMATCH_DURATION_MS
+
+
 def update_reverse_shots(mode, now, pid=None, request=None, previous=None):
     """player_lock 안에서만 호출합니다. 요청자는 연결의 ID로 고정합니다."""
     events = match_events[mode]
     reverse = events["reverse"]
     if not lobby.started[mode] or mode in completed_match_winner_ids:
         return
-    duration = {GAME_MODE_DEATHMATCH: DEATHMATCH_DURATION_MS,
-                GAME_MODE_FLAGDOWN: FLAGDOWN_DURATION_MS}.get(mode)
-    if duration and (now - lobby.started_at[mode]) * 1000 >= duration:
+    if match_time_expired(mode, now):
         return
     # 첫 위치 동기화 전의 (0, 0) 임시 좌표는 판정에서 제외합니다.
     participants = lobby.match_player_ids[mode] & events["control"].movement.keys()
@@ -449,14 +464,7 @@ def admin_request(session, pid, packet, ip, secure):
         now = time.monotonic()
         finished = True
         if mode is not None:
-            duration_ms = {
-                GAME_MODE_DEATHMATCH: DEATHMATCH_DURATION_MS,
-                GAME_MODE_FLAGDOWN: FLAGDOWN_DURATION_MS,
-            }.get(mode)
-            start = lobby.started_at[mode]
-            finished = mode in completed_match_winner_ids or (
-                duration_ms is not None and start is not None and (now - start) * 1000 >= duration_ms
-            )
+            finished = mode in completed_match_winner_ids or match_time_expired(mode, now)
         controls = {key: events["control"] for key, events in match_events.items()}
         result = admin_access.request(session, pid, packet, controls, mode, lobby, players, now, finished)
     if result in ("applied", "reset"):
@@ -668,6 +676,11 @@ def handle_client(conn, player_id):
                                 & lobby.active_player_ids(mode)
                                 & players.keys()
                             )
+                            last_player = get_last_match_player(mode, True, active_ids)
+                            if last_player is not None and mode not in completed_match_winner_ids:
+                                completed_match_winner_ids[mode] = [last_player]
+                                result_pending_player_ids[mode] = {last_player}
+                                flagdown_series["phase"] = "complete"
                             if (
                                 flagdown_series["phase"] == "reveal"
                                 and flagdown_pick_reveal_remaining_ms(
@@ -910,16 +923,6 @@ def handle_client(conn, player_id):
                             )
                             player["hidden"] = player.get("hp", 0) <= 0
                             player["weather"] = lobby_state.get("weather")
-                conn.sendall(pickle.dumps(snapshot))
-                if mode is not None and completed_match_winner_ids.get(mode) is not None:
-                    with player_lock:
-                        pending_ids = result_pending_player_ids.get(mode, set())
-                        pending_ids.discard(player_id)
-                        if not pending_ids:
-                            lobby.finish_match(mode)
-                            completed_match_winner_ids.pop(mode, None)
-                            result_pending_player_ids.pop(mode, None)
-                            reset_match_events(mode)
                     if mode is not None and player_id in snapshot:
                         tick = time.monotonic()
                         update_reverse_shots(mode, tick)
@@ -929,7 +932,17 @@ def handle_client(conn, player_id):
                         snapshot[player_id]["control"] = admin_access.snapshot(
                             control, session, player_id, tick, mode, lobby, players
                         )
+                    completed = mode in completed_match_winner_ids
                 conn.sendall(protocol.dumps(snapshot))
+                if completed:
+                    with player_lock:
+                        pending_ids = result_pending_player_ids.get(mode, set())
+                        pending_ids.discard(player_id)
+                        if not pending_ids:
+                            lobby.finish_match(mode)
+                            completed_match_winner_ids.pop(mode, None)
+                            result_pending_player_ids.pop(mode, None)
+                            reset_match_events(mode)
                 continue
 
             if client_data.get("type") == "lobby_join":
@@ -1186,6 +1199,7 @@ def handle_client(conn, player_id):
                     flagdown_series is not None
                     and flagdown_series.get("phase") != "active"
                 ):
+                    filter_new_skills(client_data, players[player_id])
                     for request_field in (
                         "bullets",
                         "hit_events",
@@ -1729,6 +1743,7 @@ def handle_client(conn, player_id):
                 map_width, map_height = mode_map_dimensions(mode)
                 with player_lock:
                     if players[player_id]["hp"] > 0:
+                        first_unused_mine_id = events["next_mine_id"]
                         players[player_id]["mine_ack_id"] = register_mine_placements(
                             events,
                             players[player_id],
@@ -1741,6 +1756,9 @@ def handle_client(conn, player_id):
                             MINE_ARM_DELAY_MS,
                             MINE_MAX_COUNT,
                         )
+                        if (flagdown_series and events["next_mine_id"] != first_unused_mine_id
+                                and "지뢰" in flagdown_series["skill_loadouts"].get(player_id, {}).values()):
+                            flagdown_series["used_skills"].setdefault(player_id, set()).add("지뢰")
                     remove_owned_mines(
                         events,
                         player_id,
@@ -2636,6 +2654,9 @@ def handle_client(conn, player_id):
                             )
                             carry_forward_used_flagdown_skills(flagdown_series)
                             if outcome == "result":
+                                events["control"].clear()
+                                events["reverse"] = ReverseRound()
+                                events["armed_bombs"].clear()
                                 events["flagdown_progress"] = {0: 0.0, 1: 0.0}
                                 events["flagdown_updated_at"] = None
                                 events["damage_events"].clear()

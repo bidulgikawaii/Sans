@@ -1,4 +1,7 @@
 import unittest
+from unittest.mock import patch
+
+import pygame
 
 from Config import (
     BULLET_MAX_TRAVEL_DISTANCE,
@@ -7,6 +10,7 @@ from Config import (
     BOMB_DAMAGE,
     BOMB_DELAY_MS,
     PLASMA_CHARGE_DURATION_MS,
+    PLASMA_CHARGE_FRAMES,
     PLASMA_BEAM_DURATION_MS,
     PLASMA_BEAM_WIDTH,
     PLASMA_DAMAGE,
@@ -29,6 +33,15 @@ from SkillAndSlot import (
 
 
 class SpecialWeaponFeatureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not pygame.display.get_init():
+            pygame.display.init()
+            cls.addClassCleanup(pygame.display.quit)
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+
+
     def test_golden_revolver_is_a_single_use_projectile_weapon(self):
         weapon = SPECIAL_CRATE_WEAPONS["Revolver_golden"]
 
@@ -56,11 +69,21 @@ class SpecialWeaponFeatureTests(unittest.TestCase):
             maximum_speed = weapon.bullet_speed
             if weapon_id == "Revolver_golden":
                 maximum_speed *= GOLDEN_BULLET_MAX_SPEED_MULTIPLIER
-            self.assertLess(
-                maximum_speed * FPS * weapon.bullet_lifetime,
-                map_short_edge,
-                weapon_id,
-            )
+            # Bullet.update also caps flight by travel distance, even for a long lifetime.
+            bullet = Bullet(weapon_id=weapon_id)
+            bullet.launch(0, 0, 10000, 0, speed=weapon.bullet_speed)
+            bullet.life_time = weapon.bullet_lifetime
+            bullet.spawn_time = bullet.flight_start_time = 100.0
+            bullet.aim_released = True
+            self.assertTrue(bullet.is_active, weapon_id)
+            for frame in range(1, 10 * FPS + 1):
+                with patch("Bullet.time.monotonic", return_value=100 + frame / FPS):
+                    bullet.update()
+                if not bullet.is_active:
+                    break
+            self.assertFalse(bullet.is_active, weapon_id)
+            self.assertLess(bullet.x, map_short_edge, weapon_id)
+            self.assertLessEqual(bullet.x, BULLET_MAX_TRAVEL_DISTANCE + maximum_speed, weapon_id)
         self.assertLess(BULLET_MAX_TRAVEL_DISTANCE, map_short_edge)
 
     def test_spirit_bullet_is_registered_as_an_equipable_skill(self):
@@ -79,14 +102,15 @@ class SpecialWeaponFeatureTests(unittest.TestCase):
         self.assertEqual(sniper.bullet_size, 12)
 
     def test_ultimate_laser_has_sustained_range_and_damage(self):
-        self.assertGreaterEqual(PLASMA_CHARGE_DURATION_MS, 2000)
+        self.assertEqual(PLASMA_CHARGE_FRAMES, 30)
+        self.assertEqual(PLASMA_CHARGE_DURATION_MS, round(30 * 1000 / FPS))
         self.assertGreaterEqual(PLASMA_BEAM_DURATION_MS, 2000)
         self.assertGreater(PLASMA_BEAM_WIDTH, 9)
         self.assertGreater(PLASMA_DAMAGE, 17)
         self.assertGreater(PLASMA_RANGE, 950)
 
     def test_black_hole_radius_is_larger_than_original_radius(self):
-        self.assertEqual(BLACK_HOLE_RADIUS, 32 * 16)
+        self.assertEqual(BLACK_HOLE_RADIUS, 32 * 20)
         self.assertGreater(BLACK_HOLE_DAMAGE, 35)
 
     def test_bomb_explodes_faster_and_deals_more_damage(self):

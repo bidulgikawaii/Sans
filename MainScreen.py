@@ -163,8 +163,8 @@ class MainScreenRenderer:
         column_gap = 36
         total_width = column_width * 2 + column_gap
         first_x = (self.screen_width - total_width) // 2
-        row_height = 60
-        first_y = 180
+        row_height = 55
+        first_y = 165
         row_count = (len(actions) + 1) // 2
         for index, action in enumerate(actions):
             column, row = divmod(index, row_count)
@@ -277,7 +277,7 @@ class MainScreenRenderer:
         buttons["sound_zones"] = sound_zones_rect
 
         if waiting_action:
-            guide_text = "변경할 키를 누르세요 · Esc 취소"
+            guide_text = "사용 중인 키는 서로 교환됩니다 · Esc 취소"
         else:
             guide_text = "키 변경 · 감도는 슬라이더/휠 조절 · 효과음 음량 조절"
         guide = self.font.render(guide_text, True, (180, 195, 215))

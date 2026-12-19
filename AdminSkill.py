@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from Config import (
     BLACK_HOLE_PULL_STRENGTH,
-    FPS, GAME_MODE_FLAGDOWN, GRAB_PULL_SPEED, KNIFE_DASH_DURATION_BONUS_MS,
+    FPS, GRAB_PULL_SPEED, KNIFE_DASH_DURATION_BONUS_MS,
     KNIFE_DASH_SPEED_BONUS, KNIFE_SPEED_BONUS, PLAYER_DASH_COOLDOWN_MS,
     PLAYER_DASH_DURATION_MS, PLAYER_DASH_SPEED, PLAYER_HASTE_SPEED,
     PLAYER_NORMAL_SPEED, PLAYER_SPRINT_SPEED, TELEPORT_COOLDOWN_MS,
@@ -50,7 +50,7 @@ class AdminAccess:
         self.revision = 0
         self.require_approval = False
 
-    def login(self, session, pid, elevated, controls):
+    def login(self, session, pid, elevated):
         if not session.admin:
             session.needs_grant = self.require_approval
         session.admin = True
@@ -58,8 +58,6 @@ class AdminAccess:
             session.super_admin = True
             session.suspended = session.needs_grant = False
         self.admins[pid] = session
-        for state in controls:
-            state.reset_target(pid)
 
     def _release(self, controls, *, forced=False):
         old = self.owner
@@ -162,14 +160,14 @@ class AdminAccess:
         if mode not in controls:
             return "inactive"
         result = controls[mode].control(session, pid, action, mode, lobby, players,
-                                        now, finished, packet, self.admins)
+                                        now, finished, packet)
         if result == "cast" and self.owner is None:
             self.owner = pid
             self.revision += 1
         return result
 
     def snapshot(self, state, session, pid, now, mode, lobby, players):
-        data = state.snapshot(session, pid, now, mode, lobby, players, self.admins)
+        data = state.snapshot(session, pid, now, mode, lobby, players)
         if not session.admin:
             return data
         data.update(role=session.role, revision=self.revision, enabled=self.enabled,
@@ -333,11 +331,10 @@ class RoundControl:
         self.movement.clear()
 
     @staticmethod
-    def _targets(pid, mode, lobby, players, protected):
+    def _targets(mode, lobby, players):
         return {
             other for other in lobby.match_player_ids[mode]
-            if other != pid and other in players and other not in protected
-            and (mode != GAME_MODE_FLAGDOWN or lobby.team_for(other) != lobby.team_for(pid))
+            if other in players
         }
 
     @staticmethod
@@ -351,7 +348,7 @@ class RoundControl:
                 return False
         return True
 
-    def control(self, session, pid, action, mode, lobby, players, now, finished, packet, protected=()):
+    def control(self, session, pid, action, mode, lobby, players, now, finished, packet):
         if not session.admin:
             return "denied"
         if action == "revoke":
@@ -380,7 +377,7 @@ class RoundControl:
             return "invalid"
 
         # 일부 대상이 퇴장했거나 잘못된 항목이 있으면 전체 요청을 거부합니다.
-        eligible = self._targets(pid, mode, lobby, players, protected)
+        eligible = self._targets(mode, lobby, players)
         targets = packet.get("targets")
         if (not isinstance(targets, list) or not 0 < len(targets) <= len(eligible)
                 or not all(isinstance(t, str) and t in eligible for t in targets)
@@ -407,7 +404,7 @@ class RoundControl:
                 del self._overrides[target]
         return "applied"
 
-    def snapshot(self, session, pid, now, mode, lobby, players, protected=()):
+    def snapshot(self, session, pid, now, mode, lobby, players):
         settings = self.settings(pid)
         state = {
             "admin": session.admin,
@@ -420,8 +417,8 @@ class RoundControl:
             state["panel_open"] = pid in self._panels
             if state["panel_open"]:
                 state["targets"] = [
-                    {"id": target, "name": players[target].get("name") or target[:8],
+                    {"id": target, "me": target == pid, "name": players[target].get("name") or target[:8],
                      **self.settings(target)}
-                    for target in sorted(self._targets(pid, mode, lobby, players, protected))
+                    for target in sorted(self._targets(mode, lobby, players))
                 ]
         return state

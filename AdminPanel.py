@@ -504,12 +504,12 @@ class AdminPanel:
         label("적용한 설정은 패널을 닫아도 이번 라운드 동안 유지됩니다.", 300, 47, muted, small)
         button("close", "닫기  Esc")
 
-        label("상대 플레이어", 32, 121)
+        label("경기 참가자", 32, 121)
         label(f"{len(self.selected)} / {len(self.targets)}명 선택", 410, 121, accent, align="midright")
         button("all", "전체 선택", bool(self.targets))
         button("none", "전체 해제", bool(self.selected))
         if not self.targets:
-            label("상대 플레이어가 없습니다.", 221, 380, muted, align="center")
+            label("선택할 참가자가 없습니다.", 221, 380, muted, align="center")
         for pid, row in zip(list(self.targets)[self.scroll:], ROWS):
             chosen = pid in self.selected
             color = accent if chosen else regular
@@ -522,7 +522,8 @@ class AdminPanel:
                 x, y = check.topleft
                 pygame.draw.lines(canvas, accent, False, [(x + 4, y + 8), (x + 7, y + 12),
                                                          (x + 14, y + 5)], 2)
-            label(self.targets[pid]["name"], row.x + 40, row.centery, color, width=245)
+            name = ("(나) " if self.targets[pid].get("me") else "") + self.targets[pid]["name"]
+            label(name, row.x + 40, row.centery, color, width=245)
             label("#" + pid[:6], row.right - 8, row.centery, muted, small, "midright", 80)
 
         label("대상 설정", 465, 121)
@@ -578,7 +579,7 @@ class AdminPanel:
         elif not self.targets:
             label("미리보기 모드 · 변경한 값은 적용되지 않습니다.", 32, 655, muted, small)
         elif not self.selected:
-            label("왼쪽에서 설정을 바꿀 상대를 선택하세요.", 32, 655, muted)
+            label("왼쪽에서 설정을 바꿀 참가자를 선택하세요.", 32, 655, muted)
         elif self.changes:
             label(f"{len(self.selected)}명에게 {len(self.changes)}개 항목 변경 예정", 32, 655, accent)
         else:

@@ -103,6 +103,7 @@ def connect_to_server(allow_offline=True):
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         client_socket.settimeout(2.0)
         try:
+            client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             client_socket.connect((host, port))
             if context:
                 client_socket = context.wrap_socket(client_socket, server_hostname=host)
@@ -152,12 +153,12 @@ def reconnect_to_server():
     except OSError:
         pass
 
+    client = None
     try:
         client = connect_to_server(allow_offline=False)
         init_data = protocol.loads(client.recv(NETWORK_BUFFER_SIZE))
         if not isinstance(init_data, dict) or not init_data.get("init_id"):
-            client.close()
-            return False
+            raise ValueError("서버 초기 응답에 플레이어 ID가 없습니다.")
         network.client = client
         network.init_data = init_data
         network.player_id = init_data["init_id"]
@@ -170,5 +171,8 @@ def reconnect_to_server():
         }
         network.last_lobby_request_at = 0
         return True
-    except (OSError, EOFError, KeyError, TypeError, ValueError):
+    except (OSError, EOFError, KeyError, TypeError, ValueError) as error:
+        if client is not None:
+            client.close()
+        print(f"[서버 재연결 실패] {type(error).__name__}: {error}")
         return False

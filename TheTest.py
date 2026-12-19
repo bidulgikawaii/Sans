@@ -38,9 +38,8 @@ from MainScreen import MainScreenRenderer, is_space_press, lobby_ready_request
 from Settings import (
     MOUSE_SENSITIVITY_MAX,
     MOUSE_SENSITIVITY_MIN,
-    RESERVED_KEYS,
+    rebind_key,
     get_key,
-    is_key_in_use,
     key_label,
     key_bindings,
     save_settings,
@@ -1489,11 +1488,22 @@ def MainView():
                 ScreenState = "SettingsView"
 
 
+def apply_settings_key(key):
+    global settings_key_waiting, key_conflict_notice_until
+    if key != pygame.K_ESCAPE:
+        if not rebind_key(settings_key_waiting, key):
+            key_conflict_notice_until = pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
+            return
+        save_settings()
+    key_conflict_notice_until = 0
+    settings_key_waiting = None
+
+
 def SettingsView():
     global running, ScreenState, settings_key_waiting
     global key_conflict_notice_until
     conflict_notice = (
-        "해당 키는 사용중입니다."
+        "이 키는 지정할 수 없습니다."
         if pygame.time.get_ticks() < key_conflict_notice_until
         else None
     )
@@ -1538,19 +1548,7 @@ def SettingsView():
             )
             save_settings()
         elif event.type == pygame.KEYDOWN and settings_key_waiting:
-            if event.key == pygame.K_ESCAPE:
-                settings_key_waiting = None
-                continue
-            if event.key in RESERVED_KEYS:
-                continue
-            if is_key_in_use(settings_key_waiting, event.key):
-                key_conflict_notice_until = (
-                    pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
-                )
-                continue
-            key_bindings[settings_key_waiting] = event.key
-            settings_key_waiting = None
-            save_settings()
+            apply_settings_key(event.key)
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             ScreenState = "MainView"
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -3026,7 +3024,7 @@ def handle_key_event(event, _mouse_pos):
         pygame.K_ESCAPE: lambda _key: request_game_exit(),
         get_key("skill_inventory"): lambda _key: toggle_inventory(),
         get_key("use_healing"): lambda _key: use_healing_item(),
-        pygame.K_v: lambda _key: cycle_vision_shape(),
+        get_key("vision"): lambda _key: cycle_vision_shape(),
         get_key("slot_q"): lambda _key: activate_quick_slot(
             _key, reinstall=bool(event.mod & pygame.KMOD_SHIFT)
         ),
@@ -3038,7 +3036,7 @@ def handle_key_event(event, _mouse_pos):
         ),
         get_key("reload"): lambda _key: reload_weapon(),
         get_key("skill_action"): lambda _key: activate_skill_or_reload(_key),
-        pygame.K_x: lambda _key: remove_mine_or_ward_at_cursor(),
+        get_key("remove_device"): lambda _key: remove_mine_or_ward_at_cursor(),
     }
     key_action = key_actions.get(event.key)
     if key_action is not None:
@@ -4185,17 +4183,7 @@ def handle_settings_overlay_event(event):
         running = False
     elif event.type == pygame.KEYDOWN:
         if settings_key_waiting:
-            if event.key == pygame.K_ESCAPE:
-                settings_key_waiting = None
-            elif event.key not in RESERVED_KEYS:
-                if is_key_in_use(settings_key_waiting, event.key):
-                    key_conflict_notice_until = (
-                        pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
-                    )
-                else:
-                    key_bindings[settings_key_waiting] = event.key
-                    settings_key_waiting = None
-                    save_settings()
+            apply_settings_key(event.key)
         elif event.key in (pygame.K_ESCAPE, pygame.K_F1):
             settings_overlay_open = False
             save_settings()
@@ -4291,7 +4279,7 @@ def handle_game_events(online):
         if online and not settings_overlay_open and admin_panel.handle(event, available):
             mouse_fire_hold = False
             continue
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_F1:
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_F1 and not (settings_overlay_open and settings_key_waiting):
             settings_overlay_open = not settings_overlay_open
             settings_key_waiting = None
             mouse_fire_hold = False
@@ -8401,7 +8389,7 @@ def draw_game_overlays(now, frame_server_players):
         )
     if settings_overlay_open:
         conflict_notice = (
-            "해당 키는 사용중입니다."
+            "이 키는 지정할 수 없습니다."
             if pygame.time.get_ticks() < key_conflict_notice_until
             else None
         )

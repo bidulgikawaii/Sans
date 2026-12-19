@@ -118,14 +118,14 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(self.round.settings("b")["damage"], 50)
         self.assertEqual(self.act("apply", **edit), "denied")
         self.assertEqual(self.act(now=103), "cast")
-        self.assertEqual(self.snapshot(now=120)["targets"][0]["damage"], 50)
+        self.assertEqual(next(t["damage"] for t in self.snapshot(now=120)["targets"] if t["id"] == "b"), 50)
 
     def test_transfer_global_reset_and_shutdown_preserve_normal_combat(self):
         access = AdminAccess()
         controls = {GAME_MODE_DEATHMATCH: self.round, GAME_MODE_FLAGDOWN: RoundControl()}
         sessions = {"a": Session(), "b": Session()}
         for pid, session in sessions.items():
-            access.login(session, pid, pid == "b", controls.values())
+            access.login(session, pid, pid == "b")
 
         def request(pid, action, **fields):
             return access.request(sessions[pid], pid, dict(action=action, revision=access.revision, **fields),
@@ -161,7 +161,7 @@ class RoundTests(unittest.TestCase):
         self.assertEqual(request("b", "set_enabled", enabled=False, target="b"), "denied")
         self.assertEqual(request("a", "set_enabled", enabled=False, target="b"), "denied")
         self.assertEqual(request("b", "set_enabled", enabled=False, target="a"), "updated")
-        access.login(sessions["a"], "a", False, controls.values())
+        access.login(sessions["a"], "a", False)
         self.assertEqual(request("a", "cast"), "disabled")
         self.assertEqual(request("b", "set_enabled", enabled=True, target="a"), "updated")
         self.assertEqual(request("a", "cast"), "cast")
@@ -170,24 +170,29 @@ class RoundTests(unittest.TestCase):
     def test_team_targets_and_live_roster(self):
         mode = GAME_MODE_FLAGDOWN
         self.assertEqual(self.act(mode=mode), "cast")
-        self.assertEqual([p["id"] for p in self.snapshot(mode=mode)["targets"]], ["c"])
-        for pid in ("a", "b", "d"):
+        self.assertEqual([p["id"] for p in self.snapshot(mode=mode)["targets"]], ["a", "b", "c"])
+        self.assertEqual(self.act("apply", mode=mode, targets=["b"], changes={"hud": False}), "applied")
+        self.assertFalse(self.round.settings("b")["hud"])
+        self.assertTrue(self.round.settings("c")["hud"])
+        self.assertEqual(self.act("reset", mode=mode, targets=["b"]), "reset")
+        self.assertTrue(self.round.settings("b")["hud"])
+        for pid in ("d",):
             self.assertEqual(self.act("apply", mode=mode, targets=[pid], changes={"hud": False}), "invalid")
         self.act("close", mode=mode)
         self.players["b"]["name"] = self.players["c"]["name"] = "같은 이름"
         self.assertEqual(self.act(now=120), "cast")
         self.assertEqual([(p["id"], p["name"]) for p in self.snapshot(now=120)["targets"]],
-                         [("b", "같은 이름"), ("c", "같은 이름")])
+                         [("a", "a"), ("b", "같은 이름"), ("c", "같은 이름")])
         self.lobby.match_player_ids[GAME_MODE_DEATHMATCH].add("d")
-        self.assertEqual(len(self.snapshot()["targets"]), 3)
+        self.assertEqual(len(self.snapshot()["targets"]), 4)
         self.players.pop("b")
         self.assertEqual(self.act("apply", targets=["c", "b"], changes={"speed": 0}), "invalid")
         self.assertEqual(self.round.settings("c")["speed"], 100)
-        self.assertEqual([p["id"] for p in self.snapshot()["targets"]], ["c", "d"])
+        self.assertEqual([p["id"] for p in self.snapshot()["targets"]], ["a", "c", "d"])
 
     def test_reject_invalid_values_and_target_ids_atomically(self):
         self.act()
-        for targets in (None, "b", [], ["a"], ["b", "d"], ["b", "b"], ["c", ["b"]]):
+        for targets in (None, "b", [], ["unknown"], ["b", "d"], ["b", "b"], ["c", ["b"]]):
             self.assertEqual(self.act("apply", targets=targets, changes={"skills": False}), "invalid")
             self.assertEqual(self.act("reset", targets=targets), "invalid")
         for changes in (None, {}, [], {"speed": -1}, {"damage": 201}, {"damage": True},

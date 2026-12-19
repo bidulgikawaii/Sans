@@ -171,7 +171,7 @@ class AdminTLSTests(unittest.TestCase):
         self.threads[-1].join(3)
         self.assertIsNone(Server.admin_access.owner)
 
-    def test_immunity_suspension_reconnect_and_delayed_requests(self):
+    def test_admin_target_suspension_reconnect_and_delayed_requests(self):
         elevated = secrets.token_hex(16)
         Server.auth = Server.AdminAuth(encode_code(self.code), encode_code(elevated))
         (aid, a), (bid, b), (cid, c) = self.start_panel(3)
@@ -181,11 +181,12 @@ class AdminTLSTests(unittest.TestCase):
         state = self.send(b, **self.frame)[bid]["control"]
         self.assertEqual(state["role"], "ADMIN")
         self.assertNotIn("admins", state)
-        self.assertEqual([state[k] for k in ("damage", "speed", "skills", "hud")], [1, 1, True, True])
-        self.assertEqual([m["id"] for m in self.send(a, **self.frame)[aid]["control"]["targets"]], [cid])
+        self.assertEqual([state[k] for k in ("damage", "speed", "skills", "hud")], [0, 0, False, False])
+        self.assertCountEqual([m["id"] for m in self.send(a, **self.frame)[aid]["control"]["targets"]], [aid, bid, cid])
         self.assertEqual(self.send(a, type="admin", seq=4, action="apply", targets=[bid, cid],
-                                   changes={"hud": True})["result"], "invalid")
-        self.assertFalse(self.send(c, **self.frame)[cid]["control"]["hud"])
+                                   changes={"hud": True})["result"], "applied")
+        self.assertTrue(self.send(b, **self.frame)[bid]["control"]["hud"])
+        self.assertTrue(self.send(c, **self.frame)[cid]["control"]["hud"])
         self.assertEqual(self.send(b, type="admin", seq=2, action="set_global", enabled=False,
                                    role="SUPER_ADMIN")["result"], "denied")
         self.assertEqual(self.send(b, type="admin", seq=3, action="login", code=elevated)["result"],
@@ -235,7 +236,7 @@ class AdminTLSTests(unittest.TestCase):
         self.assertGreater(hit["reverse_cooldown_ms"], 0)
         self.assertEqual(self.send(client, **frame)[pid]["reverse_shots"], [])
 
-    def test_solo_online_practice_opens_empty_panel(self):
+    def test_solo_online_practice_can_target_self(self):
         pid, client = self.start_solo_practice()
         self.assertEqual(self.send(client, type="admin", seq=1, action="cast")["result"], "denied")
         self.assertEqual(self.send(client, type="admin", seq=2, action="login", code=self.code)["result"],
@@ -243,8 +244,11 @@ class AdminTLSTests(unittest.TestCase):
         self.assertEqual(self.send(client, type="admin", seq=3, action="cast")["result"], "cast")
         state = self.send(client, posX=100, posY=100, hp=100, angle=0)[pid]["control"]
         self.assertTrue(state["panel_open"])
-        self.assertEqual(state["targets"], [])
-        for seq, action in enumerate(("apply", "reset"), 4):
+        self.assertEqual([t["id"] for t in state["targets"]], [pid])
+        self.assertEqual(self.send(client, type="admin", seq=4, action="apply",
+                                   targets=[pid], changes={"speed": 150})["result"], "applied")
+        self.assertEqual(self.send(client, posX=100, posY=100, hp=100, angle=0)[pid]["control"]["speed"], 1.5)
+        for seq, action in enumerate(("apply", "reset"), 5):
             self.assertEqual(self.send(client, type="admin", seq=seq, action=action,
                                        targets=[], changes={"speed": 0})["result"], "invalid")
 
@@ -254,10 +258,10 @@ class AdminTLSTests(unittest.TestCase):
         self.change([cid], damage=200, speed=30, skills=False, hud=True)
         self.change([bid, cid], speed=0)
         roster = self.send(a, **self.frame)[aid]["control"]["targets"]
-        self.assertEqual(len(roster), 2)
+        self.assertEqual(len(roster), 3)
         self.assertEqual({t["name"] for t in roster}, {"동명이인"})
         self.assertEqual({t["id"]: (t["damage"], t["speed"], t["skills"], t["hud"]) for t in roster},
-                         {bid: (50, 0, True, False), cid: (200, 0, False, True)})
+                         {aid: (100, 100, True, True), bid: (50, 0, True, False), cid: (200, 0, False, True)})
         with Server.player_lock:
             Server.players[bid].update(hp=0, deathmatch_respawn_at=time.monotonic() - 1)
         result = self.send(b, **dict(self.frame, hp=0))[bid]
@@ -269,7 +273,7 @@ class AdminTLSTests(unittest.TestCase):
         b.close()
         self.threads[1].join(3)
         roster = self.send(a, **self.frame)[aid]["control"]["targets"]
-        self.assertEqual([target["id"] for target in roster], [cid])
+        self.assertCountEqual([target["id"] for target in roster], [aid, cid])
         result = self.send(a, type="admin", seq=self.seq + 1, action="apply",
                            targets=[bid, cid], changes={"speed": 200})
         self.assertEqual(result["result"], "invalid")
@@ -433,10 +437,11 @@ class AdminTLSTests(unittest.TestCase):
         self.send(a, type="admin", seq=1, action="login", code=self.code)
         self.assertEqual(self.send(a, type="admin", seq=2, action="cast")["result"], "cast")
         roster = self.send(a, **frame)[aid]["control"]["targets"]
-        self.assertEqual([t["id"] for t in roster], [cid])
+        self.assertCountEqual([t["id"] for t in roster], [aid, bid, cid])
         self.assertEqual(self.send(a, type="admin", seq=3, action="apply",
-                                   targets=[cid, bid], changes={"speed": 0})["result"], "invalid")
-        self.assertEqual(self.send(c, **frame)[cid]["control"]["speed"], 1)
+                                   targets=[cid, bid], changes={"speed": 50})["result"], "applied")
+        for pid, client in ((bid, b), (cid, c)):
+            self.assertEqual(self.send(client, **frame)[pid]["control"]["speed"], 0.5)
         self.assertEqual(self.send(a, type="admin", seq=4, action="apply",
                                    targets=[cid], changes={"speed": 30, "hud": False})["result"], "applied")
         self.assertTrue(self.send(b, **frame)[bid]["control"]["hud"])
@@ -451,6 +456,7 @@ class AdminTLSTests(unittest.TestCase):
         self.assertIn("REVERSE_MOVEMENT", hit[cid]["status_effects"])
         self.assertEqual(hit[cid]["control"]["speed"], 0.30)
         self.assertEqual(self.send(a, type="admin", seq=5, action="revoke")["result"], "revoked")
+        self.assertEqual(self.send(b, **frame)[bid]["control"]["speed"], 1)
         after = self.send(c, **target)[cid]
         self.assertTrue(after["control"]["hud"])
         self.assertIn("REVERSE_MOVEMENT", after["status_effects"])

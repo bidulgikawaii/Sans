@@ -147,7 +147,7 @@ class OnlineTests(unittest.TestCase):
         event(pygame.KEYDOWN, key=pygame.K_F9, mod=pygame.KMOD_CTRL)
         sync()
         self.assertTrue(panel.panel_open)
-        self.assertEqual(set(panel.targets), {target})
+        self.assertEqual(set(panel.targets), {actor, target})
         for button in (BUTTONS["all"], TOGGLES["hud"], BUTTONS["apply"]):
             event(pygame.MOUSEBUTTONDOWN, button=1, pos=button.center)
         sync()

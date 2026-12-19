@@ -376,8 +376,7 @@ def admin_request(session, pid, packet, ip, secure):
         result = auth.verify(ip, packet.get("code"), secure)
         if result in ("authenticated", "super_authenticated"):
             with player_lock:
-                admin_access.login(session, pid, result == "super_authenticated",
-                                   (e["control"] for e in match_events.values()))
+                admin_access.login(session, pid, result == "super_authenticated")
         print(f"[관리자] {pid} login {result}")
         return result
     with player_lock:
@@ -482,6 +481,7 @@ def handle_client(conn, player_id):
     session = Session()
     try:
         ip = conn.getpeername()[0]
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if tls_context:
             conn.settimeout(5)
             conn = tls_context.wrap_socket(conn, server_side=True)
@@ -493,7 +493,8 @@ def handle_client(conn, player_id):
             "admin_available": auth.enabled and conn.secure,
             "admin_version": protocol.ADMIN_VERSION,
         }))
-    except OSError:
+    except OSError as error:
+        print(f"[접속 초기화 실패] {player_id}: {type(error).__name__} {error}")
         conn.close()
         update_player_count(-1)
         return
@@ -2579,7 +2580,10 @@ def handle_client(conn, player_id):
                         result_pending_player_ids.pop(mode, None)
                         reset_match_events(mode)
     except Exception as e:
-        print(f"[네트워크 오류] 플레이어 {player_id}번: {type(e).__name__}")
+        import traceback
+        location = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"[네트워크 오류] 플레이어 {player_id}번: {type(e).__name__} "
+              f"{location.name} ({location.filename}:{location.lineno})")
     finally:
         print(f"[퇴장] 플레이어 {player_id}번 접속 종료")
 

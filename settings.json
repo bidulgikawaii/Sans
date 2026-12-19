@@ -18,6 +18,8 @@
     "reload": 114,
     "slot_q": 113,
     "slot_e": 101,
-    "slot_t": 116
+    "slot_t": 116,
+    "vision": 118,
+    "remove_device": 120
   }
 }

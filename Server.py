@@ -1,13 +1,24 @@
 import copy
 import math
+import os
 import socket
 import threading
-import pickle
+import NetworkProtocol as protocol
+from AdminAuth import AdminAuth, load_security
+from AdminSkill import AdminAccess, Movement, RoundControl, Session
+from ReverseMovement import ReverseRound
+from SpawnTiles import fixed_spawn_tiles
+from TileGenerator import TileGenerator
 import random
 import time
 import uuid
 from Config import (
     DEFAULT_WEAPON_ID,
+    DEFAULT_BULLET_DAMAGE,
+    BOMB_DAMAGE,
+    SUICIDE_DAMAGE,
+    STUN_DURATION_MS,
+    BLACK_HOLE_DAMAGE,
     HEAL_ITEM_COOLDOWN_MS,
     DEATHMATCH_DURATION_MS,
     DEATHMATCH_RESPAWN_MS,
@@ -37,6 +48,8 @@ from Config import (
     FLAGDOWN_CAPTURE_RATE,
     NETWORK_BUFFER_SIZE,
     LEADERBOARD_PORT,
+    LOCAL_TLS_DIR,
+    ONLINE_PROFILE,
     PLAYER_MAX_HP,
     SERVER_IP,
     SERVER_PORT,
@@ -58,6 +71,9 @@ from Config import (
     PLASMA_BEAM_DURATION_MS,
     PLASMA_CHARGE_FRAMES,
     PLASMA_CHARGE_DURATION_MS,
+    GRAB_COOLDOWN_MS,
+    GRAB_MAX_PULL_DURATION_MS,
+    GRAB_MAX_RANGE,
 )
 from CombatMechanics import (
     apply_shield_activation,
@@ -101,12 +117,9 @@ from LeaderboardAPI import (
 )
 
 
-server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-bind_ip = "0.0.0.0"
-server.bind((bind_ip, SERVER_PORT))
-server.listen()
-advertised_ip = SERVER_IP
-print(f"서버 시작: {advertised_ip}:{SERVER_PORT} (모든 인터페이스에서 수신)")
+auth = AdminAuth()
+admin_access = AdminAccess()
+tls_context = None
 
 # 서버가 총괄하는 플레이어들의 실시간 딕셔너리
 # 클라이언트 이벤트를 검증해 HP와 승리 상태를 갱신하고, 결과를 스냅샷으로 돌려줍니다.
@@ -116,6 +129,10 @@ player_lock = threading.Lock()
 
 def new_match_events():
     return {
+        "control": RoundControl(),
+        "reverse": ReverseRound(),
+        "armed_bombs": {},
+        "terrain": None,
         "bullet_events": [],
         "next_bullet_event_id": 1,
         "weapon_effect_events": [],
@@ -266,31 +283,188 @@ def mode_map_dimensions(mode):
     return lobby.map_dimensions(mode)
 
 
-def validated_spawn_tiles(raw_tiles, mode=GAME_MODE_NORMAL):
-    if mode == GAME_MODE_FLAGDOWN:
-        return list(FLAGDOWN_SPAWN_TILES)
-    if not isinstance(raw_tiles, (list, tuple)):
-        return []
-    map_width, map_height = mode_map_dimensions(mode)
-    spawn_tiles = []
-    for raw_tile in raw_tiles:
-        if not isinstance(raw_tile, (list, tuple)) or len(raw_tile) != 2:
-            continue
-        x, y = raw_tile
-        if (
-            not isinstance(x, int)
-            or isinstance(x, bool)
-            or not isinstance(y, int)
-            or isinstance(y, bool)
-            or not (0 <= x < map_width - 2)
-            or not (0 <= y < map_height - 2)
-        ):
-            continue
-        if (x, y) not in spawn_tiles:
-            spawn_tiles.append((x, y))
-        if len(spawn_tiles) >= MAX_PLAYERS:
-            break
-    return spawn_tiles
+def match_terrain(mode):
+    events = match_events[mode]
+    seed = lobby.world_seeds[mode]
+    if events["terrain"] is None or events.get("terrain_seed") != seed:
+        terrain = TileGenerator(headless=True)
+        terrain.generate_map(*mode_map_dimensions(mode), seed_value=seed, game_mode=mode)
+        events["terrain"] = terrain
+        events["terrain_seed"] = seed
+        events["spawns"] = fixed_spawn_tiles(terrain, mode)
+    return events["terrain"]
+
+
+def update_position(pid, mode, packet, now):
+    player = players[pid]
+    if not lobby.started[mode] or mode in completed_match_winner_ids:
+        player["position_rejected"] = True
+        return
+    events = match_events[mode]
+    control = events["control"]
+    terrain = match_terrain(mode)
+    control.prune(players, now)
+    if pid not in control.movement:
+        spawns = events["spawns"]
+        tile = (lobby.team_spawn_tile(pid) if mode == GAME_MODE_FLAGDOWN
+                else spawns[(player["spawn_index"] or 0) % len(spawns)])
+        player["posX"], player["posY"] = tile[0] * 32, tile[1] * 32
+        player["recent_spawn_points"] = [tile]
+        control.movement[pid] = Movement(now)
+    motion = control.movement[pid]
+    # Never let dead or pre-respawn packets overwrite the server spawn.
+    if player["hp"] <= 0 or parse_network_int(packet.get("hp", player["hp"]), 0, "hp") <= 0:
+        motion.updated = now
+        player["position_rejected"] = True
+        return
+    reversed_input = events["reverse"].until.get(pid, 0) > now
+    holes = (
+        event for event in events["weapon_effect_events"]
+        if event["type"] == "blackhole_spawn" and event["owner_id"] != pid
+        and now < event["created_at"] + BLACK_HOLE_DURATION_MS / 1000
+    )
+    settings = control.settings(pid)
+    x, y, corrected = motion.validate(
+        player, packet, terrain, now, settings["speed"] / 100,
+        reversed_input, holes, skills_allowed=settings["skills"],
+    )
+    if mode == GAME_MODE_FLAGDOWN and intersects_enemy_flagdown_base(
+        lobby.team_for(pid), x, y, 72, 72
+    ):
+        player["position_rejected"] = True
+        return
+    player["posX"], player["posY"] = x, y
+    player["position_rejected"] = corrected
+
+
+def update_reverse_shots(mode, now, pid=None, request=None, previous=None):
+    """player_lock 안에서만 호출합니다. 요청자는 연결의 ID로 고정합니다."""
+    events = match_events[mode]
+    reverse = events["reverse"]
+    if not lobby.started[mode] or mode in completed_match_winner_ids:
+        return
+    duration = {GAME_MODE_DEATHMATCH: DEATHMATCH_DURATION_MS,
+                GAME_MODE_FLAGDOWN: FLAGDOWN_DURATION_MS}.get(mode)
+    if duration and (now - lobby.started_at[mode]) * 1000 >= duration:
+        return
+    # 첫 위치 동기화 전의 (0, 0) 임시 좌표는 판정에서 제외합니다.
+    participants = lobby.match_player_ids[mode] & events["control"].movement.keys()
+    if request is not None and pid in participants and events["control"].settings(pid)["skills"]:
+        reverse.launch(pid, players[pid], request, now)
+    if reverse.shots or reverse.until:
+        reverse.advance(now, events["terrain"], players, participants,
+                        lambda a, b: is_friendly_fire(mode, a, b, lobby), previous)
+
+
+def filter_new_skills(packet, player):
+    """차단 중인 연결의 새 시전만 제외한다. 기존 투사체, 그랩 적중, 지뢰는 계속 처리한다."""
+    for field in ("reverse_shot", "teleport", "hook_launch_requests", "mine_placement_requests",
+                  "bomb_launches", "spectator_skill_events"):
+        packet.pop(field, None)
+    packet["shield_token"] = player["shield_token"]
+    packet["stealth_token"] = player["stealth_token"]
+    packet["stealth"] = player["stealth"] and packet.get("stealth", True)
+    if "wards" in packet:
+        requested = packet["wards"] if isinstance(packet["wards"], list) else []
+        packet["wards"] = [ward for ward in player["wards"] if list(ward) in requested]
+    else:
+        packet["wards"] = player["wards"]
+    supplies = packet.get("supply_spawn_requests", [])
+    packet["supply_spawn_requests"] = [
+        drop for drop in supplies if isinstance(drop, dict)
+        and drop.get("source") != "flare" and drop.get("type") not in ("flare_ammo", "flare_skill")
+    ] if isinstance(supplies, list) else []
+    bullets = packet.get("bullets", [])
+    packet["bullets"] = [
+        bullet for bullet in bullets if isinstance(bullet, dict)
+        and bullet.get("weapon_id") != "spirit_trial" and not bullet.get("stun_ms")
+    ] if isinstance(bullets, list) else []
+
+
+def admit_bombs(events, pid, packet, now):
+    """시전 때 승인한 폭탄만 이후 한 번의 폭발 패킷에서 여러 대상에게 피해를 준다."""
+    armed = events["armed_bombs"]
+    launches = packet.get("bomb_launches")
+    if isinstance(launches, list) and players[pid]["hp"] > 0 and players[pid]["stunned_until"] <= now:
+        for launch in launches[:2]:
+            if not isinstance(launch, dict):
+                continue
+            skill, token = launch.get("skill"), launch.get("id")
+            if skill in ("자폭", "폭탄받아라!") and type(token) is int and 0 < token < 2**53:
+                armed[pid, skill] = (token, now + 5)
+    detonations = {}
+    hits = packet.get("hit_events")
+    if isinstance(hits, list):
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            skill = hit.get("skill_source")
+            if skill not in ("자폭", "폭탄받아라!") or type(hit.get("bomb_id")) is not int:
+                continue
+            key = (pid, skill)
+            if key in armed and armed[key][0] == hit["bomb_id"] and armed[key][1] > now:
+                detonations[skill] = armed.pop(key)[0]
+    return detonations
+
+
+def attack_damage(weapon_id, bullet, skill, self_hit):
+    """클라이언트가 보낸 피해량과 배율은 사용하지 않는다."""
+    if skill == "지뢰":
+        return MINE_DAMAGE
+    if skill == "폭탄받아라!":
+        return BOMB_DAMAGE
+    if skill == "자폭":
+        return PLAYER_MAX_HP + SHIELD_HP if self_hit else SUICIDE_DAMAGE
+    if bullet and bullet["stun_ms"]:
+        return DEFAULT_BULLET_DAMAGE
+    if weapon_id == "blackhole_generator" and not bullet:
+        return BLACK_HOLE_DAMAGE
+    return int(WEAPONS[weapon_id].damage)
+
+
+def outgoing_damage(events, attacker, target, damage):
+    """보호막/체력 차감 전에 공격자에게 지정된 관리자 배율을 한 번만 적용한다."""
+    with player_lock:
+        return events["control"].outgoing_damage(attacker, target, damage)
+
+
+def admin_request(session, pid, packet, ip, secure):
+    if not secure:
+        return "disabled"
+    if not session.accept(packet):
+        return "duplicate"
+    action = packet.get("action")
+    if action == "login":
+        if packet.get("version") != protocol.ADMIN_VERSION:
+            return "update_required"
+        # Hashing is intentionally outside the shared gameplay lock.
+        result = auth.verify(ip, packet.get("code"), secure)
+        if result in ("authenticated", "super_authenticated"):
+            with player_lock:
+                admin_access.login(session, pid, result == "super_authenticated")
+        print(f"[관리자] {pid} login {result}")
+        return result
+    with player_lock:
+        mode = lobby.mode_for(pid)
+        now = time.monotonic()
+        finished = True
+        if mode is not None:
+            duration_ms = {
+                GAME_MODE_DEATHMATCH: DEATHMATCH_DURATION_MS,
+                GAME_MODE_FLAGDOWN: FLAGDOWN_DURATION_MS,
+            }.get(mode)
+            start = lobby.started_at[mode]
+            finished = mode in completed_match_winner_ids or (
+                duration_ms is not None and start is not None and (now - start) * 1000 >= duration_ms
+            )
+        controls = {key: events["control"] for key, events in match_events.items()}
+        result = admin_access.request(session, pid, packet, controls, mode, lobby, players, now, finished)
+    if result in ("applied", "reset"):
+        changes = packet["changes"] if result == "applied" else "기본값"
+        print(f"[관리자] {pid} {result} 대상={packet['targets']} 설정={changes}")
+    else:
+        print(f"[관리자] {pid} {result}")
+    return result
 
 
 def select_respawn_spawn(mode, player_id, spawn_tiles, match_player_ids, players, lobby):
@@ -369,7 +543,26 @@ def get_last_match_player(mode, match_started, active_match_player_ids):
 
 
 def handle_client(conn, player_id):
-    conn = FramedSocket(conn)
+    session = Session()
+    try:
+        ip = conn.getpeername()[0]
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if tls_context:
+            conn.settimeout(5)
+            conn = tls_context.wrap_socket(conn, server_side=True)
+        conn.settimeout(None)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        conn = FramedSocket(conn)
+        conn.send(protocol.dumps({
+            "init_id": player_id, "seed": SERVER_SEED,
+            "admin_available": auth.enabled and conn.secure,
+            "admin_version": protocol.ADMIN_VERSION,
+        }))
+    except OSError as error:
+        print(f"[접속 초기화 실패] {player_id}: {type(error).__name__} {error}")
+        conn.close()
+        update_player_count(-1)
+        return
     with player_lock:
         # 접속 전에 발생한 총알은 새 플레이어에게 전달하지 않습니다.
         last_sent_bullet_event_ids = {
@@ -385,8 +578,6 @@ def handle_client(conn, player_id):
             for mode, events in match_events.items()
         }
 
-    # 1. 접속한 클라이언트에게 고유 아이디 부여
-    conn.send(pickle.dumps({"init_id": player_id, "seed": SERVER_SEED}))
 
     # 플레이어 초기값 세팅
     players[player_id] = {
@@ -429,7 +620,6 @@ def handle_client(conn, player_id):
         "spawn_index": None,
         "spawn_tiles": [],
         "recent_spawn_points": [],
-        "spawn_history_initialized": False,
         "kill_count": 0,
         "death_count": 0,
         "flagdown_skill_rewards": [],
@@ -438,6 +628,9 @@ def handle_client(conn, player_id):
         "next_flagdown_skill_reward_ms": FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
         "last_mine_request_id": 0,
         "mine_ack_id": 0,
+        "grab_hook_cooldown_until": 0.0,
+        "active_grab_hook_id": None,
+        "hook_pull": None,
     }
 
     try:
@@ -447,7 +640,13 @@ def handle_client(conn, player_id):
             if not data:
                 break
 
-            client_data = pickle.loads(data)
+            client_data = protocol.loads(data)
+            if client_data.get("type") == "admin":
+                result = admin_request(session, player_id, client_data, ip, conn.secure)
+                del client_data, data
+                conn.sendall(protocol.dumps({"type": "admin", "result": result,
+                                             "revision": admin_access.revision}))
+                continue
 
             if client_data.get("type") == "spectator_snapshot":
                 with player_lock:
@@ -721,13 +920,23 @@ def handle_client(conn, player_id):
                             completed_match_winner_ids.pop(mode, None)
                             result_pending_player_ids.pop(mode, None)
                             reset_match_events(mode)
+                    if mode is not None and player_id in snapshot:
+                        tick = time.monotonic()
+                        update_reverse_shots(mode, tick)
+                        events["reverse"].write_snapshot(snapshot, player_id, tick)
+                        control = events["control"]
+                        control.prune(players, time.monotonic())
+                        snapshot[player_id]["control"] = admin_access.snapshot(
+                            control, session, player_id, tick, mode, lobby, players
+                        )
+                conn.sendall(protocol.dumps(snapshot))
                 continue
 
             if client_data.get("type") == "lobby_join":
                 with player_lock:
                     cancelled_mode = cancelled_match_notices.pop(player_id, None)
                     if cancelled_mode is not None:
-                        conn.sendall(pickle.dumps({
+                        conn.sendall(protocol.dumps({
                             "type": "match_cancelled",
                             "mode": cancelled_mode,
                         }))
@@ -759,6 +968,9 @@ def handle_client(conn, player_id):
                         player["name"] = (
                             requested_name or f"유저_{player_id}"
                         )[:16]
+                        if previous_mode is not None and previous_mode != requested_mode:
+                            match_events[previous_mode]["control"].leave(player_id)
+                            match_events[previous_mode]["reverse"].leave(player_id)
                         if previous_mode != requested_mode:
                             player.update({
                                 "hp": PLAYER_MAX_HP,
@@ -793,19 +1005,19 @@ def handle_client(conn, player_id):
                                 "bullets": [],
                                 "deathmatch_respawn_at": None,
                                 "recent_spawn_points": [],
-                                "spawn_history_initialized": False,
                                 "kill_count": 0,
                                 "death_count": 0,
                                 "flagdown_skill_rewards": [],
                                 "flagdown_awarded_skills": [],
                                 "next_flagdown_skill_reward_id": 1,
                                 "next_flagdown_skill_reward_ms": FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
+                                "grab_hook_cooldown_until": 0.0,
+                                "active_grab_hook_id": None,
+                                "hook_pull": None,
                             })
                         if requested_mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN):
-                            spawn_candidates = validated_spawn_tiles(
-                                client_data.get("spawn_tiles"),
-                                requested_mode,
-                            )
+                            match_terrain(requested_mode)
+                            spawn_candidates = match_events[requested_mode]["spawns"]
                             if not spawn_candidates:
                                 accepted = False
                                 lobby.leave(player_id)
@@ -855,6 +1067,12 @@ def handle_client(conn, player_id):
                             lobby_status["spawn_index"] = sorted(
                                 lobby.active_player_ids(requested_mode)
                             ).index(player_id)
+                    elif requested_mode in completed_match_winner_ids:
+                        # 다른 참가자가 아직 결과를 받는 중이면 다음 로비가 열릴 때까지 기다립니다.
+                        lobby_status = {
+                            "type": "lobby_status", "mode": requested_mode, "accepted": False,
+                            "message": "이전 경기 결과를 전송 중입니다. 잠시 후 대기실에 입장합니다.",
+                        }
                     else:
                         lobby_status["message"] = (
                             "게임이 진행 중이라 참가할 수 없습니다."
@@ -866,12 +1084,15 @@ def handle_client(conn, player_id):
                                 else f"로비가 가득 찼습니다. 최대 {MAX_PLAYERS}명까지 참가할 수 있습니다."
                             )
                         )
-                conn.sendall(pickle.dumps(lobby_status))
+                conn.sendall(protocol.dumps(lobby_status))
                 continue
 
             if client_data.get("type") == "lobby_leave":
                 with player_lock:
                     mode = lobby.mode_for(player_id)
+                    if mode is not None:
+                        match_events[mode]["control"].leave(player_id)
+                        match_events[mode]["reverse"].leave(player_id)
                     if (
                         mode is not None
                         and lobby.started[mode]
@@ -894,11 +1115,11 @@ def handle_client(conn, player_id):
                             players[player_id]["deathmatch_respawn_at"] = None
                             lobby.leave(player_id)
                             response = {"type": "match_defeat", "mode": mode}
-                    elif mode is not None:
-                        lobby.leave(player_id)
-                        response = {"type": "lobby_left", "mode": mode}
                     else:
-                        response = lobby.status(player_id)
+                        # 경기 결과가 전송되면서 이미 퇴장 처리된 경우에도 연결을 유지합니다.
+                        if mode is not None:
+                            lobby.leave(player_id)
+                        response = {"type": "lobby_left", "mode": mode}
                     for pending_mode, pending_ids in tuple(result_pending_player_ids.items()):
                         pending_ids.discard(player_id)
                         if not pending_ids and pending_mode in completed_match_winner_ids:
@@ -910,7 +1131,7 @@ def handle_client(conn, player_id):
                         completed_match_winner_ids.pop(mode, None)
                         result_pending_player_ids.pop(mode, None)
                         reset_match_events(mode)
-                conn.sendall(pickle.dumps(response))
+                conn.sendall(protocol.dumps(response))
                 continue
 
             if client_data.get("type") == "lobby_ready":
@@ -921,7 +1142,7 @@ def handle_client(conn, player_id):
                     lobby_status["accepted"] = accepted
                     if not accepted:
                         lobby_status["message"] = "로비에 참여하지 않은 플레이어입니다."
-                conn.sendall(pickle.dumps(lobby_status))
+                conn.sendall(protocol.dumps(lobby_status))
                 continue
 
             if client_data.get("type") in ("lobby_map_vote", "lobby_team"):
@@ -938,14 +1159,14 @@ def handle_client(conn, player_id):
                             if client_data.get("type") == "lobby_map_vote"
                             else "팀 변경을 적용할 수 없습니다."
                         )
-                conn.sendall(pickle.dumps(lobby_status))
+                conn.sendall(protocol.dumps(lobby_status))
                 continue
 
             with player_lock:
                 mode = lobby.mode_for(player_id)
                 if mode is None:
                     cancelled_mode = cancelled_match_notices.pop(player_id, None)
-                    conn.sendall(pickle.dumps(
+                    conn.sendall(protocol.dumps(
                         {"type": "match_cancelled", "mode": cancelled_mode}
                         if cancelled_mode is not None
                         else {}
@@ -982,6 +1203,30 @@ def handle_client(conn, player_id):
 
             with player_lock:
                 now_monotonic = time.monotonic()
+                if not events["control"].settings(player_id)["skills"]:
+                    filter_new_skills(client_data, players[player_id])
+                detonations = admit_bombs(events, player_id, client_data, now_monotonic)
+                weapon_id = client_data.get("weapon_id", DEFAULT_WEAPON_ID)
+                if weapon_id not in WEAPONS or weapon_id == "spirit_trial":
+                    weapon_id = DEFAULT_WEAPON_ID
+                if (
+                    weapon_id in SPECIAL_CRATE_WEAPONS
+                    and weapon_id != players[player_id].get("third_weapon_id")
+                ):
+                    weapon_id = DEFAULT_WEAPON_ID
+                players[player_id]["weapon_id"] = weapon_id
+                players[player_id]["weapon_name"] = WEAPONS[weapon_id].name
+                previous = None
+                if (events["reverse"].shots and player_id in events["control"].movement
+                        and not client_data.get("teleport")):
+                    previous = {player_id: (players[player_id]["posX"], players[player_id]["posY"])}
+                update_position(player_id, mode, client_data, now_monotonic)
+                if mode in (GAME_MODE_DEBUG, GAME_MODE_DEATHMATCH) and events["terrain"] is not None:
+                    # 온라인 연습과 데스매치 디버그 모드의 개인 더미만 자신의 탄에 반응한다.
+                    events["reverse"].sync_dummy(player_id, client_data.get("reverse_dummy"), events["terrain"])
+                update_reverse_shots(mode, now_monotonic, player_id, client_data.get("reverse_shot"), previous)
+                client_x = players[player_id]["posX"]
+                client_y = players[player_id]["posY"]
                 events["supply_drops"] = {
                     drop_id: drop
                     for drop_id, drop in events["supply_drops"].items()
@@ -1051,13 +1296,8 @@ def handle_client(conn, player_id):
                         drop_id = parse_network_int(
                             requested_drop_id, None, "supply_collect_ids"
                         )
-                        player_x = parse_network_float(
-                            client_data.get("posX"), None, "posX"
-                        )
-                        player_y = parse_network_float(
-                            client_data.get("posY"), None, "posY"
-                        )
-                        if drop_id is None or player_x is None or player_y is None:
+                        player_x, player_y = client_x, client_y
+                        if drop_id is None:
                             continue
                         player_center_x = player_x + 36
                         player_center_y = player_y + 36
@@ -1110,74 +1350,102 @@ def handle_client(conn, player_id):
                         and 0 <= tile_x < map_width
                         and 0 <= tile_y < map_height
                     ):
-                        events[event_name].add((tile_x, tile_y))
+                        with player_lock:
+                            events[event_name].add((tile_x, tile_y))
+                            if field == "destroyed_furniture" and events["terrain"] is not None:
+                                events["terrain"].destroy_furniture(tile_x, tile_y, rebuild_surface=False)
 
-            # Update player state stored on the server.
-            # Respawn modes keep position server-authoritative while the client is dead.
-            # If another handler has already respawned this player, that player's next
-            # packet can still contain hp=0 and the old death position. Do not let that
-            # stale packet overwrite the fixed team/deathmatch respawn location.
-            client_x = parse_network_float(
-                client_data.get("posX"),
-                players[player_id]["posX"],
-                "posX",
+            players[player_id]["angle"] = parse_network_float(
+                client_data.get("angle"), players[player_id]["angle"], "angle"
             )
-            client_y = parse_network_float(
-                client_data.get("posY"),
-                players[player_id]["posY"],
-                "posY",
-            )
-            client_angle = parse_network_float(
-                client_data.get("angle"),
-                players[player_id]["angle"],
-                "angle",
-            )
-            client_hp = parse_network_int(
-                client_data.get("hp", players[player_id]["hp"]),
-                players[player_id]["hp"],
-                "hp",
-            )
-            client_reports_alive = client_hp > 0
-            can_accept_client_position = (
-                mode not in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN)
-                or (players[player_id]["hp"] > 0 and client_reports_alive)
-            )
-            position_rejected = False
-            if can_accept_client_position:
-                position_rejected = (
-                    mode == GAME_MODE_FLAGDOWN
-                    and intersects_enemy_flagdown_base(
-                        lobby.team_for(player_id),
-                        client_x,
-                        client_y,
-                        72,
-                        72,
-                    )
+            with player_lock:
+                launch_requests = client_data.get("hook_launch_requests", [])
+                if isinstance(launch_requests, list):
+                    for request in launch_requests[:4]:
+                        if not isinstance(request, dict):
+                            continue
+                        hook_id = parse_network_int(
+                            request.get("hook_id"), None, "hook_launch_requests"
+                        )
+                        if (
+                            hook_id is None
+                            or hook_id <= 0
+                            or players[player_id]["hp"] <= 0
+                            or now_monotonic
+                            < players[player_id]["grab_hook_cooldown_until"]
+                        ):
+                            continue
+                        players[player_id]["active_grab_hook_id"] = hook_id
+                        players[player_id]["grab_hook_cooldown_until"] = (
+                            now_monotonic + GRAB_COOLDOWN_MS / 1000
+                        )
+
+                hit_requests = client_data.get("hook_hit_requests", [])
+                if isinstance(hit_requests, list):
+                    for request in hit_requests[:4]:
+                        if not isinstance(request, dict):
+                            continue
+                        hook_id = parse_network_int(
+                            request.get("hook_id"), None, "hook_hit_requests"
+                        )
+                        target_id = request.get("target_id")
+                        if (
+                            hook_id is None
+                            or hook_id != players[player_id]["active_grab_hook_id"]
+                            or players[player_id]["hp"] <= 0
+                            or not isinstance(target_id, (str, int))
+                        ):
+                            continue
+                        target_key = str(target_id)
+                        target = players.get(target_key)
+                        if (
+                            target is None
+                            or target_key == str(player_id)
+                            or target["hp"] <= 0
+                            or lobby.mode_for(target_key) != mode
+                            or target_key not in lobby.visible_player_ids(player_id)
+                        ):
+                            continue
+                        if (
+                            mode == GAME_MODE_FLAGDOWN
+                            and lobby.team_for(target_key) == lobby.team_for(player_id)
+                        ):
+                            continue
+                        distance = math.hypot(
+                            target["posX"] + 36 - (players[player_id]["posX"] + 36),
+                            target["posY"] + 36 - (players[player_id]["posY"] + 36),
+                        )
+                        if distance > GRAB_MAX_RANGE + 72:
+                            continue
+                        active_pull = target.get("hook_pull")
+                        if (
+                            isinstance(active_pull, dict)
+                            and active_pull.get("expires_at", 0) > now_monotonic
+                        ):
+                            continue
+                        players[player_id]["active_grab_hook_id"] = None
+                        target["hook_pull"] = {
+                            "owner_id": player_id,
+                            "expires_at": (
+                                now_monotonic
+                                + GRAB_MAX_PULL_DURATION_MS / 1000
+                            ),
+                        }
+
+                release_requests = client_data.get(
+                    "hook_release_requests", []
                 )
-                if not position_rejected:
-                    players[player_id]["posX"] = client_x
-                    players[player_id]["posY"] = client_y
-                    if (
-                        mode == GAME_MODE_DEATHMATCH
-                        and not players[player_id]["spawn_history_initialized"]
-                    ):
-                        players[player_id]["recent_spawn_points"].append((
-                            int(players[player_id]["posX"] // 32),
-                            int(players[player_id]["posY"] // 32),
-                        ))
-                        players[player_id]["spawn_history_initialized"] = True
-            players[player_id]["position_rejected"] = position_rejected
-            players[player_id]["angle"] = client_angle
-            weapon_id = client_data.get("weapon_id", DEFAULT_WEAPON_ID)
-            if weapon_id not in WEAPONS:
-                weapon_id = DEFAULT_WEAPON_ID
-            if (
-                weapon_id in SPECIAL_CRATE_WEAPONS
-                and weapon_id != players[player_id].get("third_weapon_id")
-            ):
-                weapon_id = DEFAULT_WEAPON_ID
-            players[player_id]["weapon_id"] = weapon_id
-            players[player_id]["weapon_name"] = WEAPONS[weapon_id].name
+                if isinstance(release_requests, list):
+                    for request in release_requests[:4]:
+                        if not isinstance(request, dict):
+                            continue
+                        active_pull = players[player_id].get("hook_pull")
+                        owner_id = request.get("owner_id")
+                        if (
+                            isinstance(active_pull, dict)
+                            and str(active_pull.get("owner_id")) == str(owner_id)
+                        ):
+                            players[player_id]["hook_pull"] = None
             attack_weapon_id = client_data.get("melee_attack_weapon_id")
             if (
                 attack_weapon_id not in MELEE_WEAPON_IDS
@@ -1506,6 +1774,7 @@ def handle_client(conn, player_id):
                 and flagdown_series.get("phase") != "active"
             ):
                 reported_hit_events = []
+            bomb_victims = set()
             for hit_event, server_mine_event in (
                 [(event, True) for event in mine_hits]
                 + [(event, False) for event in reported_hit_events]
@@ -1547,6 +1816,16 @@ def handle_client(conn, player_id):
                     )
                 ):
                     continue
+                skill = hit_event.get("skill_source")
+                if skill is not None and not authorized_mine:
+                    if (skill not in ("자폭", "폭탄받아라!") or attacker_id != player_id
+                            or type(hit_event.get("bomb_id")) is not int
+                            or detonations.get(skill) != hit_event["bomb_id"]):
+                        continue
+                    victim = hit_event.get("target_id")
+                    if not isinstance(victim, str) or (skill, victim) in bomb_victims:
+                        continue
+                    bomb_victims.add((skill, victim))
                 source_bullet = None
                 client_bullet_token = hit_event.get("client_bullet_token")
                 token_bullet = None
@@ -1556,32 +1835,35 @@ def handle_client(conn, player_id):
                     token_bullet = events["client_bullet_tokens"].get(
                         (attacker_id, client_bullet_token)
                     )
-                    if (
-                        token_bullet is not None
-                        and now_monotonic - token_bullet["created_at"] > 5000
-                    ):
+                    if token_bullet is not None and now_monotonic - token_bullet["created_at"] > 5:
                         token_bullet = None
-
-                if hit_event.get("weapon_id") == "spirit_trial":
-                    if token_bullet is None or token_bullet["weapon_id"] != "spirit_trial":
+                source_bullet_event_id = hit_event.get("source_bullet_event_id")
+                if attacker_id != player_id and not authorized_mine:
+                    if type(source_bullet_event_id) is not int:
                         continue
-                    if attacker_id != player_id:
-                        try:
-                            spirit_bullet_event_id = int(
-                                hit_event.get("source_bullet_event_id")
-                            )
-                        except (TypeError, ValueError):
-                            continue
-                        spirit_bullet_event = events["verified_bullet_events"].get(
-                            spirit_bullet_event_id
-                        )
-                        if (
-                            spirit_bullet_event is None
-                            or spirit_bullet_event["owner_id"] != attacker_id
-                            or spirit_bullet_event["weapon_id"] != "spirit_trial"
-                            or now_monotonic - spirit_bullet_event["created_at"] > 5000
-                        ):
-                            continue
+                    source_bullet = events["verified_bullet_events"].get(source_bullet_event_id)
+                    if (not source_bullet or source_bullet["owner_id"] != attacker_id
+                            or now_monotonic - source_bullet["created_at"] > 5):
+                        continue
+                bullet = source_bullet or token_bullet
+                if client_bullet_token is not None and not token_bullet:
+                    continue
+                if source_bullet and source_bullet["token"] != client_bullet_token:
+                    continue
+                if skill and bullet:
+                    continue
+                hit_weapon_id = resolve_hit_weapon_id(
+                    hit_event.get("weapon_id"), bullet["weapon_id"] if bullet else None,
+                    players[attacker_id].get("weapon_id"), WEAPONS, DEFAULT_WEAPON_ID,
+                )
+                stun_ms = bullet["stun_ms"] if bullet else 0
+                if hit_event.get("stun_ms") and not stun_ms:
+                    continue
+                target_id = hit_event.get("target_id")
+                damage = attack_damage(hit_weapon_id, bullet, skill, attacker_id == target_id)
+                if hit_weapon_id == "spirit_trial":
+                    if not token_bullet or token_bullet["weapon_id"] != "spirit_trial":
+                        continue
                     spirit_shot_key = (attacker_id, client_bullet_token)
                     if spirit_shot_key in events["consumed_spirit_shots"]:
                         continue
@@ -1667,26 +1949,6 @@ def handle_client(conn, player_id):
                     )
                     if clone is None:
                         continue
-                    source_bullet = None
-                    source_bullet_event_id = hit_event.get(
-                        "source_bullet_event_id"
-                    )
-                    if attacker_id != player_id:
-                        try:
-                            source_bullet_event_id = int(source_bullet_event_id)
-                        except (TypeError, ValueError):
-                            continue
-                        source_bullet = events["verified_bullet_events"].get(
-                            source_bullet_event_id
-                        )
-                        if (
-                            source_bullet is None
-                            or source_bullet["owner_id"] != attacker_id
-                            or now_monotonic - source_bullet["created_at"] > 5000
-                        ):
-                            continue
-                    if client_bullet_token is not None and token_bullet is None:
-                        continue
                     hit_identity = (
                         source_bullet_event_id
                         if source_bullet_event_id is not None
@@ -1697,13 +1959,12 @@ def handle_client(conn, player_id):
                         if clone_hit_key in events["processed_clone_hits"]:
                             continue
                         events["processed_clone_hits"].add(clone_hit_key)
-                    try:
-                        clone_damage = max(0, int(hit_event.get("damage", 0)))
-                    except (TypeError, ValueError):
-                        continue
+                    clone_damage = damage
                     if hit_event.get("hit_part") == "head":
                         clone_damage *= HEADSHOT_DAMAGE_MULTIPLIER
-                    clone_damage = min(clone_damage, clone["hp"])
+                    clone_damage = min(clone["hp"], outgoing_damage(
+                        events, attacker_id, ("clone", clone_id), clone_damage
+                    ))
                     if clone_damage <= 0:
                         continue
                     clone["hp"] -= clone_damage
@@ -1746,13 +2007,6 @@ def handle_client(conn, player_id):
                             linked_target["hp"],
                         )
                         linked_target["hp"] -= linked_damage
-                    hit_weapon_id = (
-                        token_bullet["weapon_id"]
-                        if token_bullet is not None
-                        else source_bullet["weapon_id"]
-                        if source_bullet is not None
-                        else hit_event.get("weapon_id", DEFAULT_WEAPON_ID)
-                    )
                     events["damage_events"].append({
                         "event_id": events["next_damage_event_id"],
                         "created_at": now_monotonic,
@@ -1859,37 +2113,6 @@ def handle_client(conn, player_id):
                     )
                     if attacker_in_safe_base or target_in_safe_base:
                         continue
-                if attacker_id != player_id and not authorized_mine:
-                    try:
-                        source_bullet_event_id = int(
-                            hit_event.get("source_bullet_event_id")
-                        )
-                    except (TypeError, ValueError):
-                        continue
-                    source_bullet = events["verified_bullet_events"].get(
-                        source_bullet_event_id
-                    )
-                    if (
-                        source_bullet is None
-                        or source_bullet["owner_id"] != attacker_id
-                        or now_monotonic - source_bullet["created_at"] > 5000
-                    ):
-                        continue
-                damage = max(0, int(hit_event.get("damage", 0)))
-                verified_weapon_id = (
-                    source_bullet["weapon_id"]
-                    if source_bullet is not None
-                    else token_bullet["weapon_id"]
-                    if token_bullet is not None
-                    else None
-                )
-                hit_weapon_id = resolve_hit_weapon_id(
-                    hit_event.get("weapon_id"),
-                    verified_weapon_id,
-                    players[attacker_id].get("weapon_id"),
-                    WEAPONS,
-                    DEFAULT_WEAPON_ID,
-                )
                 if (
                     hit_weapon_id == "plasma_cannon"
                     and now_monotonic
@@ -1940,12 +2163,11 @@ def handle_client(conn, player_id):
                     and players[player_id].get("melee_attack_weapon_id") == "bat"
                     and players[player_id].get("melee_attack_until", 0.0) > now_monotonic
                 )
-                stun_ms = max(0, int(hit_event.get("stun_ms", 0)))
                 previous_hp = target["hp"]
                 if is_bat_hit:
                     damage = previous_hp + target.get("shield_hp", 0)
-                else:
-                    damage = min(damage, previous_hp + target.get("shield_hp", 0))
+                damage = outgoing_damage(events, attacker_id, target_id, damage)
+                damage = min(damage, previous_hp + target.get("shield_hp", 0))
                 shield_damage = min(target.get("shield_hp", 0), damage)
                 target["shield_hp"] -= shield_damage
                 target["shield_active"] = target["shield_hp"] > 0
@@ -2048,6 +2270,8 @@ def handle_client(conn, player_id):
                     )
                     else ()
                 ):
+                    if not isinstance(bullet, dict):
+                        continue
                     bullet_event = dict(bullet)
                     bullet_event["owner_id"] = player_id
                     bullet_event["event_id"] = events["next_bullet_event_id"]
@@ -2059,7 +2283,9 @@ def handle_client(conn, player_id):
                         bullet_event["weapon_id"] = players[player_id].get(
                             "weapon_id", DEFAULT_WEAPON_ID
                         )
-                    if bullet_event.get("stun_ms", 0):
+                    bullet_event["stun_ms"] = STUN_DURATION_MS if bullet_event.get("stun_ms") else 0
+                    bullet_event["damage"] = attack_damage(bullet_event["weapon_id"], bullet_event, None, False)
+                    if bullet_event["stun_ms"]:
                         try:
                             bullet_event["speed"] = min(
                                 STUN_BULLET_SPEED,
@@ -2069,20 +2295,20 @@ def handle_client(conn, player_id):
                             bullet_event["speed"] = STUN_BULLET_SPEED
                     else:
                         bullet_event.pop("speed", None)
-                    events["verified_bullet_events"][bullet_event["event_id"]] = {
+                    verified = {
                         "owner_id": player_id,
+                        "token": bullet_event.get("client_bullet_token"),
                         "weapon_id": bullet_event["weapon_id"],
+                        "stun_ms": bullet_event["stun_ms"],
                         "created_at": now_monotonic,
                     }
+                    events["verified_bullet_events"][bullet_event["event_id"]] = verified
                     client_bullet_token = bullet_event.get("client_bullet_token")
                     if (
                         isinstance(client_bullet_token, int)
                         and not isinstance(client_bullet_token, bool)
                     ):
-                        events["client_bullet_tokens"][(player_id, client_bullet_token)] = {
-                            "weapon_id": bullet_event["weapon_id"],
-                            "created_at": now_monotonic,
-                        }
+                        events["client_bullet_tokens"][player_id, client_bullet_token] = verified
                     events["next_bullet_event_id"] += 1
                     events["bullet_events"].append(bullet_event)
                 effect_requests = client_data.get("weapon_effect_requests", [])
@@ -2175,7 +2401,7 @@ def handle_client(conn, player_id):
                 ):
                     allowed_skills = {
                         "폭탄받아라!", "자폭", "매의 눈", "와드", "영혼탄환",
-                        "보호막", "은신", "텔포", "기절탄", "지뢰", "플레어건",
+                        "그랩", "보호막", "은신", "텔포", "기절탄", "플레어건",
                     }
                     for skill_event in skill_events[:8]:
                         if not isinstance(skill_event, dict):
@@ -2264,18 +2490,20 @@ def handle_client(conn, player_id):
                     event_id: bullet_info
                     for event_id, bullet_info
                     in events["verified_bullet_events"].items()
-                    if now_monotonic - bullet_info["created_at"] <= 5000
+                    if now_monotonic - bullet_info["created_at"] <= 5
                 }
                 events["client_bullet_tokens"] = {
                     token_key: bullet_info
                     for token_key, bullet_info
                     in events["client_bullet_tokens"].items()
-                    if now_monotonic - bullet_info["created_at"] <= 5000
+                    if now_monotonic - bullet_info["created_at"] <= 5
                 }
 
             # 4. 현재 접속한 모든 유저들의 데이터를 통째로 패킹해서 응답
             with player_lock:
                 now_monotonic = time.monotonic()
+                control = events["control"]
+                control.prune(players, now_monotonic)
                 if mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN):
                     for respawn_id in lobby.match_player_ids[mode]:
                         respawning_player = players.get(respawn_id)
@@ -2299,6 +2527,8 @@ def handle_client(conn, player_id):
                             )
                             if spawn_position is not None:
                                 spawn_x, spawn_y = spawn_position
+                                events["reverse"].until.pop(respawn_id, None)
+                                control.movement[respawn_id] = Movement(now_monotonic)
                                 respawning_player["posX"] = spawn_x * 32
                                 respawning_player["posY"] = spawn_y * 32
                                 if mode == GAME_MODE_DEATHMATCH:
@@ -2486,9 +2716,16 @@ def handle_client(conn, player_id):
                         & lobby.active_player_ids(mode)
                         & players.keys()
                     )
-            # 네트워크 직렬화 전 복사본을 만들되, pickle 왕복은 피합니다.
-            snapshot = copy.deepcopy(active_players)
-            with player_lock:
+                if winner_ids is not None:
+                    control.clear()
+                    events["armed_bombs"].clear()
+                    events["reverse"] = ReverseRound()
+                snapshot = copy.deepcopy(active_players)
+                events["reverse"].write_snapshot(snapshot, player_id, now_monotonic)
+                if player_id in snapshot:
+                    snapshot[player_id]["control"] = admin_access.snapshot(
+                        control, session, player_id, time.monotonic(), mode, lobby, players
+                    )
                 score_snapshot = {
                     match_id: events["kill_scores"].get(match_id, 0)
                     for match_id in match_player_ids
@@ -2705,10 +2942,31 @@ def handle_client(conn, player_id):
                     if player.get("hp", 0) > 0
                     else 0
                 )
+                active_pull = player.get("hook_pull")
+                if isinstance(active_pull, dict):
+                    owner = players.get(str(active_pull.get("owner_id")))
+                    expires_at = active_pull.get("expires_at", 0)
+                    if (
+                        owner is not None
+                        and owner.get("hp", 0) > 0
+                        and player.get("hp", 0) > 0
+                        and lobby.mode_for(str(active_pull.get("owner_id"))) == mode
+                        and expires_at > now_monotonic
+                    ):
+                        player["hook_pull"] = {
+                            "owner_id": active_pull.get("owner_id"),
+                            "owner_x": owner.get("posX", 0),
+                            "owner_y": owner.get("posY", 0),
+                            "remaining_ms": max(
+                                0, round((expires_at - now_monotonic) * 1000)
+                            ),
+                        }
+                    else:
+                        player.pop("hook_pull", None)
                 player["shield_token"] = player.get("shield_token", 0)
                 player["hidden"] = player.get("hp", 0) <= 0
                 player["weather"] = lobby_state.get("weather")
-            conn.sendall(pickle.dumps(snapshot))
+            conn.sendall(protocol.dumps(snapshot))
             if winner_ids is not None:
                 with player_lock:
                     pending_ids = result_pending_player_ids.get(mode, set())
@@ -2719,12 +2977,21 @@ def handle_client(conn, player_id):
                         result_pending_player_ids.pop(mode, None)
                         reset_match_events(mode)
     except Exception as e:
-        print(f"[네트워크 오류] 플레이어 {player_id}번: {e}")
+        import traceback
+        location = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"[네트워크 오류] 플레이어 {player_id}번: {type(e).__name__} "
+              f"{location.name} ({location.filename}:{location.lineno})")
     finally:
         print(f"[퇴장] 플레이어 {player_id}번 접속 종료")
 
         with player_lock:
             mode = lobby.mode_for(player_id)
+            if mode is not None:
+                match_events[mode]["control"].leave(player_id)
+                match_events[mode]["reverse"].leave(player_id)
+            if session.admin:
+                admin_access.logout(player_id, (e["control"] for e in match_events.values()))
+                print(f"[관리자] {player_id} disconnected")
             players.pop(player_id, None)
             lobby.leave(player_id)
             if mode is not None and not lobby.active_player_ids(mode):
@@ -2761,31 +3028,56 @@ def get_leaderboard_snapshot():
             match_events,
         )
 
+def main():
+    global auth, tls_context
+    profile = ONLINE_PROFILE or {}
+    local_bind = "127.0.0.1" if LOCAL_TLS_DIR is not None else "0.0.0.0"
+    bind_ip = os.getenv("SANS_BIND") or profile.get("host", local_bind)
+    port = int(os.getenv("SANS_PORT", profile.get("port", SERVER_PORT)))
+    # A public game profile must never start a plaintext or localhost-TLS server.
+    online = bool(profile) or (LOCAL_TLS_DIR is not None and bind_ip != local_bind)
+    tls_context, auth = load_security(LOCAL_TLS_DIR, online=online)
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind((bind_ip, port))
+    server.listen()
+    advertised_ip = profile.get("host", bind_ip if bind_ip != "0.0.0.0" else SERVER_IP)
+    print(f"서버 시작: {advertised_ip}:{port} (수신 주소 {bind_ip})")
+    print(f"TLS={bool(tls_context)} / 관리자 인증={auth.enabled}")
+    if not auth.normal:
+        print("일반 관리자 인증이 꺼져 있습니다. 서버에서 python AdminAuth.py로 admin.private.json을 생성하세요.")
+    if not auth.superuser:
+        print("최상위 관리자 인증이 꺼져 있습니다. 서버에서 python AdminAuth.py --super로 설정하세요.")
+    if bind_ip == "127.0.0.1":
+        print("로컬 전용 서버입니다. 다른 PC에서 접속하려면 README.md의 LAN 설정을 확인하세요.")
 
-print("[서버 켜짐] 클라이언트 연결을 기다리는 중...")
+    print("[서버 켜짐] 클라이언트 연결을 기다리는 중...")
 
-try:
-    leaderboard_api = LeaderboardHTTPServer(
-        (bind_ip, LEADERBOARD_PORT),
-        None,
-        get_leaderboard_snapshot,
-    )
-except OSError as error:
-    print(f"[랭킹 API 시작 실패] {bind_ip}:{LEADERBOARD_PORT}: {error}")
-else:
-    threading.Thread(
-        target=leaderboard_api.serve_forever,
-        daemon=True,
-    ).start()
-    print(
-        f"[랭킹 API] LAN 전용 읽기 전용 주소: "
-        f"http://{advertised_ip}:{LEADERBOARD_PORT}/api/leaderboard"
-    )
+    try:
+        leaderboard_api = LeaderboardHTTPServer(
+            (local_bind, LEADERBOARD_PORT),
+            None,
+            get_leaderboard_snapshot,
+        )
+    except OSError as error:
+        print(f"[랭킹 API 시작 실패] {local_bind}:{LEADERBOARD_PORT}: {error}")
+    else:
+        threading.Thread(
+            target=leaderboard_api.serve_forever,
+            daemon=True,
+        ).start()
+        print(
+            f"[랭킹 API] 읽기 전용 주소: "
+            f"http://{SERVER_IP}:{LEADERBOARD_PORT}/api/leaderboard"
+        )
 
-while True:
-    conn, addr = server.accept()
-    player_id = generate_player_id()
-    current_count = update_player_count(1)
-    print(f"[접속] 새로운 플레이어 (ID: {player_id})")
-    print(f"[카운트] 현재 접속 인원: {current_count}")
-    threading.Thread(target=handle_client, args=(conn, player_id), daemon=True).start()
+    while True:
+        conn, addr = server.accept()
+        player_id = generate_player_id()
+        current_count = update_player_count(1)
+        print(f"[접속] 새로운 플레이어 (ID: {player_id})")
+        print(f"[카운트] 현재 접속 인원: {current_count}")
+        threading.Thread(target=handle_client, args=(conn, player_id), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,8 @@
 """게임 클라이언트의 서버 연결과 오프라인 대체 상태를 관리합니다."""
 
-import pickle
+import os
+import ssl
+import NetworkProtocol as protocol
 import random
 import socket
 import uuid
@@ -8,8 +10,10 @@ from dataclasses import dataclass, field
 
 from Config import (
     GAME_MODE_NORMAL,
+    LOCAL_TLS_DIR,
     MAX_PLAYERS,
     NETWORK_BUFFER_SIZE,
+    ONLINE_PROFILE,
     SERVER_IP,
     SERVER_IP_FALLBACK,
     SERVER_PORT,
@@ -38,8 +42,8 @@ class OfflineClient:
             return b""
         if not self.initialized:
             self.initialized = True
-            return pickle.dumps({"init_id": self.player_id, "seed": SERVER_SEED})
-        return pickle.dumps({})
+            return protocol.dumps({"init_id": self.player_id, "seed": SERVER_SEED})
+        return protocol.dumps({})
 
     def close(self):
         return None
@@ -62,15 +66,48 @@ class NetworkState:
     last_lobby_request_at: int = 0
 
 
+def _connection_settings():
+    profile = ONLINE_PROFILE or {}
+    host = os.getenv("SANS_HOST") or profile.get("host")
+    port = int(os.getenv("SANS_PORT", profile.get("port", SERVER_PORT)))
+    cafile = os.getenv("SANS_TLS_CA")
+    context = None
+    if cafile:
+        context = ssl.create_default_context(cafile=cafile)
+    elif profile:
+        context = ssl.create_default_context(cadata=profile.get("ca_pem"))
+    elif os.getenv("SANS_TLS") == "1":
+        context = ssl.create_default_context()
+    elif LOCAL_TLS_DIR is not None:
+        if host and host not in ("127.0.0.1", "localhost"):
+            context = ssl.create_default_context()
+        else:
+            context = ssl.create_default_context(cafile=LOCAL_TLS_DIR / "localhost.pem")
+    # An explicitly chosen endpoint or TLS verification failure must never
+    # silently connect the player to another server on their own computer.
+    hosts = (host or SERVER_IP,) if host or context else dict.fromkeys((SERVER_IP, SERVER_IP_FALLBACK))
+    return hosts, port, context
+
+
 def connect_to_server(allow_offline=True):
     """설정된 주소 순서대로 연결하고, 실패하면 오프라인 클라이언트를 반환합니다."""
     last_error = None
-    for host in (SERVER_IP, SERVER_IP_FALLBACK):
+    try:
+        hosts, port, context = _connection_settings()
+    except (OSError, ValueError) as exc:
+        if not allow_offline:
+            raise
+        print(f"게임 서버 TLS/포트 설정을 확인하세요: {exc}")
+        return OfflineClient()
+    for host in hosts:
         client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         client_socket.settimeout(2.0)
         try:
-            client_socket.connect((host, SERVER_PORT))
-            client_socket.settimeout(None)
+            client_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            client_socket.connect((host, port))
+            if context:
+                client_socket = context.wrap_socket(client_socket, server_hostname=host)
+            client_socket.settimeout(10.0)
             return FramedSocket(client_socket)
         except (OSError, socket.timeout) as exc:
             last_error = exc
@@ -82,7 +119,15 @@ def connect_to_server(allow_offline=True):
 
 
 network = NetworkState(connect_to_server())
-network.init_data = pickle.loads(network.client.recv(1024))
+try:
+    network.init_data = protocol.loads(network.client.recv(1024))
+    if not network.init_data.get("init_id"):
+        raise ValueError
+except (OSError, ValueError):
+    network.client.close()
+    print("서버 연결 또는 버전을 확인하세요. 로컬 모드로 실행합니다.")
+    network.client = OfflineClient()
+    network.init_data = protocol.loads(network.client.recv(1024))
 network.player_id = network.init_data["init_id"]
 print(f"내 아이디: {network.player_id} 입니다.")
 
@@ -108,12 +153,12 @@ def reconnect_to_server():
     except OSError:
         pass
 
+    client = None
     try:
         client = connect_to_server(allow_offline=False)
-        init_data = pickle.loads(client.recv(NETWORK_BUFFER_SIZE))
+        init_data = protocol.loads(client.recv(NETWORK_BUFFER_SIZE))
         if not isinstance(init_data, dict) or not init_data.get("init_id"):
-            client.close()
-            return False
+            raise ValueError("서버 초기 응답에 플레이어 ID가 없습니다.")
         network.client = client
         network.init_data = init_data
         network.player_id = init_data["init_id"]
@@ -126,5 +171,8 @@ def reconnect_to_server():
         }
         network.last_lobby_request_at = 0
         return True
-    except (OSError, EOFError, pickle.PickleError, KeyError, TypeError, ValueError):
+    except (OSError, EOFError, KeyError, TypeError, ValueError) as error:
+        if client is not None:
+            client.close()
+        print(f"[서버 재연결 실패] {type(error).__name__}: {error}")
         return False

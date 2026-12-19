@@ -4,10 +4,38 @@ import pygame
 from Config import *
 from ImageLoad import *
 from GameRendering import tint_player_image
-from Settings import get_key
+from Settings import get_key, is_key_in_use
+
+
+def movement_direction(dx, dy, reversed_input):
+    return (-dx, -dy) if reversed_input else (dx, dy)
+
+
+def black_hole_pull(center_x, center_y, hole_x, hole_y, strength):
+    dx, dy = hole_x - center_x, hole_y - center_y
+    distance = max(1.0, math.hypot(dx, dy))
+    force = strength * max(0, 1 - distance / BLACK_HOLE_RADIUS) * 10
+    return dx / distance * force, dy / distance * force
+
+
+def slide_position(x, y, dx, dy, collides):
+    """서버와 클라이언트에서 같은 축 순서와 간격으로 이동합니다."""
+    for delta_x, delta_y in ((dx, 0), (0, dy)):
+        distance = delta_x or delta_y
+        if not distance:
+            continue
+        steps = max(1, math.ceil(abs(distance) / 4))
+        for _ in range(steps):
+            next_x, next_y = x + delta_x / steps, y + delta_y / steps
+            if collides(next_x, next_y):
+                break
+            x, y = next_x, next_y
+    return x, y
 
 # 이동을 축별로 충돌 검사하면 벽에 대각선으로 닿아도 벽을 따라 미끄러질 수 있습니다.
 class Player:
+    admin_speed_multiplier = 1.0
+
     def __init__(self, x, y, size, IML: Imageload,tile_Gene = None):
         self.image = IML.GetPlayer()
         self.walk_frames = IML.GetPlayerWalkFrames()
@@ -27,6 +55,7 @@ class Player:
 
         self.normal_speed = PLAYER_NORMAL_SPEED
         self.sprint_speed = PLAYER_SPRINT_SPEED
+        self.sprinting = False
         self.dash_speed = PLAYER_DASH_SPEED
         
         # --- 대쉬 관련 변수 세팅 ---
@@ -80,17 +109,20 @@ class Player:
             self.Hp = max(0,self.Hp - max(0,int(damage)))
         return hit_part
 
-    def handle_input(self, dash_requested=False, allow_dash=True):
+    def handle_input(self, dash_requested=False, allow_dash=True, reversed_input=False):
         keys = pygame.key.get_pressed()
         current_time = pygame.time.get_ticks()
 
         # 1. 일반적인 이동 방향 계산 (방향키 입력)
         dx = 0
         dy = 0
-        if keys[get_key("move_left")]:  dx = -1
-        if keys[get_key("move_right")]:  dx = 1
-        if keys[get_key("move_up")]:  dy = -1
-        if keys[get_key("move_down")]:  dy = 1
+        def held(action, arrow):
+            return keys[get_key(action)] or (keys[arrow] and not is_key_in_use(action, arrow))
+
+        if held("move_left", pygame.K_LEFT): dx = -1
+        if held("move_right", pygame.K_RIGHT): dx = 1
+        if held("move_up", pygame.K_UP): dy = -1
+        if held("move_down", pygame.K_DOWN): dy = 1
 
         # 2. 달리기/대쉬 키(G) 입력 확인 및 대쉬 시작 조건
         dash_requested = dash_requested or (allow_dash and keys[get_key("dash")])
@@ -121,6 +153,7 @@ class Player:
             sprinting = keys[get_key("sprint")] or (
                 get_key("sprint") == pygame.K_LSHIFT and keys[pygame.K_RSHIFT]
             )
+            self.sprinting = bool(sprinting)
             speed = self.sprint_speed if sprinting else self.normal_speed
 
         if self.tile_generator:
@@ -129,7 +162,10 @@ class Player:
             if self.tile_generator.is_in_water(center_x, center_y):
                 speed *= WATER_SPEED_MULTIPLIER
 
-        # 4. [수정 포인트] 계산된 최종 이동량(방향 * 속도)을 Move 함수로 전달!
+        # 서버에는 예측 이동 전의 방향을 보냅니다. 외력은 Move를 직접 호출합니다.
+        raw_input = (dx, dy)
+        dx, dy = movement_direction(dx, dy, reversed_input)
+        speed *= self.admin_speed_multiplier
         final_dx = dx * speed
         final_dy = dy * speed
         
@@ -139,6 +175,7 @@ class Player:
                 self.facing_left = dx < 0
         else:
             self.is_moving = False
+        return raw_input
 
     def _position_collides(self, x, y):
         candidate_rect = pygame.Rect(
@@ -151,15 +188,19 @@ class Player:
             return True
         if not self.tile_generator:
             return False
-        next_head_hitbox, next_body_hitbox = self.hitboxes_for_position(
-            x, y, self.rect.width - 0.5, self.rect.height - 0.5
+        return self.terrain_collision(self.tile_generator, x, y, self.rect.width, self.rect.height)
+
+    @staticmethod
+    def terrain_collision(terrain, x, y, width=72, height=72):
+        next_head_hitbox, next_body_hitbox = Player.hitboxes_for_position(
+            x, y, width - 0.5, height - 0.5
         )
         margin = PLAYER_COLLISION_MARGIN
         next_head_hitbox = next_head_hitbox.inflate(-margin * 2, -margin * 2)
         next_body_hitbox = next_body_hitbox.inflate(-margin * 2, -margin * 2)
         return (
-            self.tile_generator.check_collision(next_head_hitbox)
-            or self.tile_generator.check_collision(next_body_hitbox)
+            terrain.check_collision(next_head_hitbox)
+            or terrain.check_collision(next_body_hitbox)
         )
 
     def _eject_from_wall(self):
@@ -191,23 +232,12 @@ class Player:
     def Move(self, dx, dy):
         """이동 시 벽 충돌 감지를 수행합니다."""
         moved = self._eject_from_wall()
-        for delta_x, delta_y in ((dx, 0), (0, dy)):
-            distance = delta_x if delta_x else delta_y
-            if distance == 0:
-                continue
-            steps = max(1, math.ceil(abs(distance) / 4))
-            step_x = delta_x / steps
-            step_y = delta_y / steps
-            for _ in range(steps):
-                candidate_x = self.X + step_x
-                candidate_y = self.Y + step_y
-                if self._position_collides(candidate_x, candidate_y):
-                    break
-                self.X = candidate_x
-                self.Y = candidate_y
-                self.rect.topleft = (round(self.X), round(self.Y))
-                self._update_hitboxes()
-                moved = True
+        x, y = slide_position(self.X, self.Y, dx, dy, self._position_collides)
+        if (x, y) != (self.X, self.Y):
+            self.X, self.Y = x, y
+            self.rect.topleft = (round(x), round(y))
+            self._update_hitboxes()
+            moved = True
         return moved
 
     def get_display_image(self):

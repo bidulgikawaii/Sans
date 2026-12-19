@@ -239,18 +239,20 @@ class MiniMap:
         bullets=None,
         skill_effects=None,
         weapon_image_getter=None,
+        show_hud=True,
     ):
         """전체 맵에 생존 플레이어와 관전자 전용 전투 효과를 표시합니다."""
         if self._map_surface is None or self._map_signature != self._get_map_signature():
             self._build_map_surface()
 
         surface.fill((8, 13, 22))
-        title = self.font.render(
-            "관전 모드  ·  ←/→ 대상 변경  ·  TAB 또는 Esc 종료",
-            True,
-            (240, 245, 255),
-        )
-        surface.blit(title, title.get_rect(center=(surface.get_width() // 2, 48)))
+        if show_hud:
+            title = self.font.render(
+                "관전 모드  ·  ←/→ 대상 변경  ·  TAB 또는 Esc 종료",
+                True,
+                (240, 245, 255),
+            )
+            surface.blit(title, title.get_rect(center=(surface.get_width() // 2, 48)))
 
         margin = 72
         map_top = 92
@@ -309,8 +311,9 @@ class MiniMap:
             radius = 8 + round(18 * age_ratio)
             color = skill_colors.get(effect.get("skill"), (255, 225, 150))
             pygame.draw.circle(surface, color, (effect_x, effect_y), radius, 2)
-            skill_label = self.font.render(str(effect.get("skill", "스킬")), True, color)
-            surface.blit(skill_label, skill_label.get_rect(midbottom=(effect_x, effect_y - radius - 3)))
+            if show_hud:
+                skill_label = self.font.render(str(effect.get("skill", "스킬")), True, color)
+                surface.blit(skill_label, skill_label.get_rect(midbottom=(effect_x, effect_y - radius - 3)))
 
         for bullet in bullets or ():
             bullet_x, bullet_y = world_to_spectator(bullet.get("x", 0), bullet.get("y", 0))
@@ -343,7 +346,7 @@ class MiniMap:
                 player_info.get("posY", 0) + player_sprite.get_height() / 2,
             )
             player_rect = sprite.get_rect(center=(center_x, center_y))
-            if str(player_id) == str(selected_player_id):
+            if show_hud and str(player_id) == str(selected_player_id):
                 pygame.draw.rect(
                     surface, (255, 220, 100), player_rect.inflate(8, 8), 2, border_radius=4
                 )
@@ -391,6 +394,8 @@ class MiniMap:
                     max(10, sprite_size + 4), 1,
                 )
 
+        if not show_hud:
+            return
         if selected_info is not None:
             label = (
                 f"관전 대상: {selected_info.get('name', '플레이어')}  "

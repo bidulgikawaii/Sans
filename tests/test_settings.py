@@ -10,6 +10,28 @@ import Settings
 
 
 class SettingsTests(unittest.TestCase):
+    def test_healing_rebind_and_reload(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            Settings, "SETTINGS_PATH", Path(directory) / "settings.json"
+        ), patch.dict(Settings.key_bindings, Settings.DEFAULT_KEY_BINDINGS, clear=True):
+            for key in (*range(pygame.K_a, pygame.K_z + 1), pygame.K_LEFT, pygame.K_5):
+                with self.subTest(key=key):
+                    Settings.key_bindings.update(Settings.DEFAULT_KEY_BINDINGS)
+                    self.assertTrue(Settings.rebind_key("use_healing", key))
+                    expected = Settings.key_bindings.copy()
+                    self.assertEqual(len(set(expected.values())), len(expected))
+                    self.assertEqual(expected["use_healing"], key)
+                    Settings.save_settings()
+                    Settings.key_bindings.update(Settings.DEFAULT_KEY_BINDINGS)
+                    Settings.load_settings()
+                    self.assertEqual(Settings.key_bindings, expected)
+
+    def test_fixed_shortcuts_do_not_overwrite_bindings(self):
+        before = Settings.key_bindings.copy()
+        for key in Settings.RESERVED_KEYS:
+            self.assertFalse(Settings.rebind_key("use_healing", key))
+        self.assertEqual(Settings.key_bindings, before)
+
     def test_legacy_b_inventory_binding_migrates_to_tab(self):
         original_bindings = Settings.key_bindings.copy()
         original_settings = Settings.settings.copy()

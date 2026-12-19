@@ -47,8 +47,9 @@ class Tile:
         self.is_walkable = is_walkable
 
 class TileGenerator(TileRenderingMixin):
-    def __init__(self, tile_size=DEFAULT_TILE_SIZE):
-        self.IML = Imageload()  # Imageload 인스턴스 생성
+    def __init__(self, tile_size=DEFAULT_TILE_SIZE, *, headless=False):
+        self.headless = headless
+        self.IML = None if headless else Imageload()
         self.tile_size = tile_size
         # [커스텀 가능] 타일 번호별 Surface를 등록하는 딕셔너리입니다.
         self.tile_images = {}
@@ -69,7 +70,8 @@ class TileGenerator(TileRenderingMixin):
         self._vision_wall_buckets = None
         
         # 이미지 풀링 생성
-        self._load_placeholder_images()
+        if not headless:
+            self._load_placeholder_images()
         
         # ⚠️ [멀티플레이 최적화 수정] 
         # 서버에서 시드(Seed)를 받아오기 전에 생성자가 먼저 작동하므로,
@@ -176,6 +178,8 @@ class TileGenerator(TileRenderingMixin):
         self._place_central_water()
         self._place_water_ponds()
 
+        if getattr(self, "headless", False):
+            return
         self._build_world_surface()
         self._visibility_cache.clear()
         self._vision_wall_rects = None
@@ -300,6 +304,8 @@ class TileGenerator(TileRenderingMixin):
                             is_walkable=True,
                         )
 
+        if getattr(self, "headless", False):
+            return
         self._build_world_surface()
         zone_surface = pygame.Surface(
             (FLAGDOWN_CAPTURE_RADIUS * 2, FLAGDOWN_CAPTURE_RADIUS * 2),

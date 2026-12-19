@@ -7,11 +7,13 @@ Run from the project directory:
 # 클라이언트와 서버를 각각 빌드해 GUI 실행 정책과 콘솔 진단을 분리합니다.
 from __future__ import annotations
 
+import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+from NetworkConfig import ONLINE_FILE, read_online_profile
 
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +43,10 @@ def ensure_required_paths() -> None:
 
 
 def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
+    destination = DIST_DIR / name
+    if (destination / "admin.private.json").exists():
+        raise FileExistsError(f"빌드 전 서버 비밀 파일을 안전한 곳으로 옮기세요: {destination}")
+    profile = read_online_profile() if name in (APP_NAME, SERVER_NAME) else None
     command = [
         sys.executable,
         "-m",
@@ -70,6 +76,8 @@ def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
     command.append(str(ROOT / entry_point))
     print("Running:", " ".join(command))
     subprocess.run(command, cwd=ROOT, check=True)
+    if profile:
+        (destination / ONLINE_FILE.name).write_text(json.dumps(profile, indent=2), encoding="utf-8")
 
 
 def main() -> int:

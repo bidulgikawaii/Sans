@@ -1,4 +1,5 @@
 import pygame
+from Settings import key_label
 
 from GameRendering import draw_player_hitboxes, draw_stun_effect
 from Tool_Cordinate import world_to_screen
@@ -70,7 +71,7 @@ class PracticeView:
         self.surface.blit(inventory_text, (self.screen_width - 300, 20))
 
         vision_text = self.font.render(
-            f"시야: {vision_shape} [V]", True, (255, 220, 120)
+            f"시야: {vision_shape} [{key_label('vision')}]", True, (255, 220, 120)
         )
         self.surface.blit(vision_text, (self.screen_width - 300, 55))
 

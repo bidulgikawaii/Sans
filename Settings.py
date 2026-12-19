@@ -18,6 +18,8 @@ KEY_ACTION_LABELS = {
     "use_healing": "회복 아이템 사용",
     "skill_action": "텔레포트",
     "reload": "재장전",
+    "vision": "시야 모양 변경",
+    "remove_device": "지뢰·와드 제거",
     "slot_q": "스킬 슬롯 1",
     "slot_e": "스킬 슬롯 2",
     "slot_t": "스킬 슬롯 3",
@@ -40,27 +42,13 @@ DEFAULT_KEY_BINDINGS = {
     "slot_q": pygame.K_q,
     "slot_e": pygame.K_e,
     "slot_t": pygame.K_t,
+    "vision": pygame.K_v,
+    "remove_device": pygame.K_x,
 }
 RESERVED_KEYS = {
-    pygame.K_ESCAPE,
-    pygame.K_SPACE,
-    pygame.K_RETURN,
-    pygame.K_BACKSPACE,
-    pygame.K_1,
-    pygame.K_2,
-    pygame.K_3,
-    pygame.K_4,
-    pygame.K_5,
-    pygame.K_6,
-    pygame.K_F9,
-    pygame.K_F1,
-    pygame.K_F10,
-    
-    pygame.K_LEFT,
-    pygame.K_RIGHT,
-    pygame.K_v,
-    pygame.K_x,
-    pygame.K_z,
+    pygame.K_UNKNOWN, pygame.K_ESCAPE,
+    pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4,
+    pygame.K_F1, pygame.K_F8, pygame.K_F9, pygame.K_F10,
 }
 
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
@@ -102,7 +90,7 @@ def load_settings():
             key = saved_bindings.get(action)
             if isinstance(key, int) and key >= 0:
                 key_bindings[action] = key
-        if key_bindings["skill_inventory"] == pygame.K_b:
+        if "vision" not in saved_bindings and key_bindings["skill_inventory"] == pygame.K_b:
             key_bindings["skill_inventory"] = pygame.K_TAB
 
 
@@ -119,6 +107,18 @@ def save_settings():
 
 def get_key(action):
     return key_bindings[action]
+
+
+def rebind_key(action, key):
+    """이미 배정한 키를 선택하면 두 동작의 키를 교환합니다."""
+    if key in RESERVED_KEYS:
+        return False
+    for other, bound in key_bindings.items():
+        if bound == key:
+            key_bindings[other] = key_bindings[action]
+            break
+    key_bindings[action] = key
+    return True
 
 
 def is_key_in_use(action, key):

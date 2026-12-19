@@ -5,6 +5,7 @@ import pygame
 from FontAssets import get_game_font
 from Settings import key_label, settings
 from Config import (
+    REVERSE_SKILL_NAME, REVERSE_DURATION_MS, REVERSE_COOLDOWN_MS,
     QUICK_SLOT_SIZE,
     QUICK_SLOT_GAP_X,
     QUICK_SLOT_START_X,
@@ -92,6 +93,11 @@ SKILL_BOOK = {
     "매의 눈": Skill("매의 눈", (120, 220, 255), "최대 거리까지 시야가 넓어집니다!", 0, "3초간 360도 최대 사거리 시야로 플레이어 확인"),
     "와드": Skill("와드", (120, 240, 255), "와드를 설치했습니다!", 0, "설치한 위치의 시야를 밝힘"),
     "영혼탄환": Skill("영혼탄환", (125, 225, 255), "조준한 방향으로 영혼탄환을 발사합니다. 적중 위치에 분신을 소환합니다.", 25, "영혼탄환 적중 위치에 체력 100 분신을 소환. 분신 피격 피해를 30% 연결된 적에게 전달"),
+    "그랩": Skill("그랩", (255, 190, 85), "조준한 방향으로 갈고리를 발사해 처음 맞은 적을 끌어옵니다.", 0, "투사체 적중 시 적을 시전자 앞으로 끌어옴. 재사용 대기시간 20초"),
+    REVERSE_SKILL_NAME: Skill(
+        REVERSE_SKILL_NAME, (255, 112, 213), "반전탄 발사!", 0,
+        f"처음 맞은 적의 이동 방향을 {REVERSE_DURATION_MS / 1000:g}초간 반전. 재사용 {REVERSE_COOLDOWN_MS / 1000:g}초",
+    ),
    
     "보호막": Skill("보호막", (100, 255, 180), "쉴드 발동!", 0, "100Hp를 가진 보호막 생성"),
     "은신": Skill("은신", (190, 190, 220), "몸을 숨깁니다!", 0, "4.5초간 적에게 완전히 보이지 않음"),

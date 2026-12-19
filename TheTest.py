@@ -8,8 +8,12 @@ from Bullet import *
 import Tool
 import random
 import os
-import pickle
-from PlayerClass import Player
+import NetworkProtocol as protocol
+from AdminPanel import AdminPanel
+from SpawnTiles import fixed_spawn_tiles
+from PlayerClass import Player, black_hole_pull
+from ReverseMovement import ReverseRound
+from HookMechanics import GrabHook
 from Tool_Cordinate import *
 from SkillAndSlot import *
 from Weapon import (
@@ -30,13 +34,12 @@ from MineMechanics import (
     trigger_mine,
 )
 from FontAssets import get_game_font
-from MainScreen import MainScreenRenderer
+from MainScreen import MainScreenRenderer, is_space_press, lobby_ready_request
 from Settings import (
     MOUSE_SENSITIVITY_MAX,
     MOUSE_SENSITIVITY_MIN,
-    RESERVED_KEYS,
+    rebind_key,
     get_key,
-    is_key_in_use,
     key_label,
     key_bindings,
     save_settings,
@@ -75,6 +78,9 @@ from GameRendering import (
     draw_kill_feed,
     draw_skill_range,
     draw_stun_bolt,
+    draw_reverse_shot,
+    draw_reverse_effect,
+    draw_reverse_hud,
     draw_stun_effect,
     draw_sound_range_mesh,
     tint_player_image,
@@ -122,6 +128,7 @@ from GoldenRevolverEffects import (
 from WorldEffects import RainWeather, register_weather, world_effects
 from Animation import FrameAnimation
 from NetworkClient import (
+    OfflineClient,
     default_player_name,
     generate_random_player_name,
     network,
@@ -131,8 +138,11 @@ from NetworkClient import (
 ION_CANNON_SOURCE_RATIO = 0.20
 
 
+admin_panel = AdminPanel()
+
+
 def _load_network_dict(payload):
-    message = pickle.loads(payload)
+    message = protocol.loads(payload)
     if not isinstance(message, dict):
         raise ValueError("서버 응답이 사전 형식이 아닙니다.")
     return message
@@ -145,6 +155,7 @@ def _sync_remote_animation_deadlines(snapshot, now):
             remote_melee_attack_deadlines.pop(player_id, None)
             remote_melee_swing_sounds_played.discard(player_id)
     for player_id, info in snapshot.items():
+        info["reverse_until"] = now + info.get("status_effects", {}).get(REVERSE_MOVEMENT, 0)
         player_key = str(player_id)
         attack_weapon_id = info.get("melee_attack_weapon_id")
         remaining_ms = max(0, int(info.get("melee_attack_ms_remaining", 0)))
@@ -188,7 +199,7 @@ match_completed = False
 active_world_weather = None
 exit_confirm_return_state = "GameView"
 selected_game_mode = GAME_MODE_DEATHMATCH
-ready_on_lobby_join = False
+pending_ready = None
 local_match = False
 main_weapon_id = DEFAULT_PRIMARY_WEAPON_ID
 player_name = generate_random_player_name()
@@ -490,14 +501,13 @@ def leave_lobby():
     """로비에서 나간 뒤 다음 경기에 사용할 클라이언트 상태를 정리합니다."""
     response = {}
     try:
-        network.client.sendall(pickle.dumps({"type": "lobby_leave"}))
+        network.client.sendall(protocol.dumps({"type": "lobby_leave"}))
         response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
         if response.get("type") == "match_cancelled":
             network.lobby_status["message"] = "플레이어가 나가 매치가 취소되었습니다."
     except (
         OSError,
         EOFError,
-        pickle.PickleError,
         TypeError,
         ValueError,
         OverflowError,
@@ -566,54 +576,7 @@ p_w = IML.Player.get_width()
 p_h = IML.Player.get_height()
 
 def get_fixed_spawn_tiles():
-    """맵 전역의 안전 지점에서 서로 멀리 떨어진 스폰 좌표를 고릅니다."""
-    if selected_game_mode == GAME_MODE_FLAGDOWN:
-        return list(FLAGDOWN_SPAWN_TILES)
-
-    def is_clear(x, y):
-        return all(
-            (tile := TileGene.get_tile_at(x + offset_x, y + offset_y)) is not None
-            and tile.tile_type == 0
-            for offset_y in range(3)
-            for offset_x in range(3)
-        )
-
-    map_width, map_height = get_map_tile_dimensions()
-    spawn_max_x = min(SPAWN_MAX_X, map_width - 1)
-    spawn_max_y = min(SPAWN_MAX_Y, map_height - 1)
-    candidates = [
-        (x, y)
-        for y in range(SPAWN_MIN_Y, spawn_max_y - 2)
-        for x in range(SPAWN_MIN_X, spawn_max_x - 2)
-        if is_clear(x, y)
-    ]
-    selected = []
-
-    center_x, center_y = map_width // 2, map_height // 2
-    while candidates and len(selected) < MAX_PLAYERS:
-        if not selected:
-            choice = min(
-                candidates,
-                key=lambda point: ((point[0] - center_x) ** 2 + (point[1] - center_y) ** 2, point[1], point[0]),
-            )
-        else:
-            choice = max(
-                candidates,
-                key=lambda point: (
-                    min((point[0] - sx) ** 2 + (point[1] - sy) ** 2 for sx, sy in selected),
-                    -((point[0] - center_x) ** 2 + (point[1] - center_y) ** 2),
-                    -point[1],
-                    -point[0],
-                ),
-            )
-            if min((choice[0] - sx) ** 2 + (choice[1] - sy) ** 2 for sx, sy in selected) < 16:
-                break
-        selected.append(choice)
-        candidates = [
-            point for point in candidates
-            if (point[0] - choice[0]) ** 2 + (point[1] - choice[1]) ** 2 >= 16
-        ]
-    return selected
+    return fixed_spawn_tiles(TileGene, selected_game_mode)
 
 
 spawn_tiles = get_fixed_spawn_tiles()
@@ -624,7 +587,7 @@ spawn_world_y = spawn_tile_y * TileGene.tile_size
 
 my_player = Player(spawn_world_x, spawn_world_y, (p_w, p_h), IML, TileGene)
 my_player.image = IML.Player
-print(f"🎮 플레이어가 ({spawn_tile_x}, {spawn_tile_y}) 타일에 스폰되었습니다.")
+print(f"플레이어가 ({spawn_tile_x}, {spawn_tile_y}) 타일에 스폰되었습니다.")
 
 training_dummy = None
 training_dummy_marked_until = 0
@@ -636,6 +599,7 @@ easter_egg_flash_until = 0
 def respawn_training_dummy():
     """연습모드 더미를 플레이어 근처의 이동 가능한 위치에 둡니다."""
     global training_dummy
+    practice_reverse.sync_dummy(network.player_id, None, TileGene)
     center_x, center_y = get_player_world_center(
         my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height()
     )
@@ -713,6 +677,18 @@ processed_teleport_effect_ids = set()
 bat_launch_animations = {}
 teleport_animations = []
 skill_cooldowns = {}
+practice_reverse = ReverseRound()
+reverse_request_id = 0
+pending_reverse_shot = None
+grab_hook = GrabHook()
+grab_hook_id = 0
+local_hook_pull_owner_id = None
+remote_grab_effects = []
+processed_grab_effect_ids = set()
+pending_hook_hit_requests = []
+pending_hook_launch_requests = []
+pending_hook_release_requests = []
+grab_last_update_ms = pygame.time.get_ticks()
 vision_skill_until = 0
 shield_hp = 0
 shield_token = 0
@@ -1277,6 +1253,7 @@ vision_shape_override = None
 
 def reset_match_state(regenerate_world=False, independent_world=False, world_seed=None):
     """새 경기에 들어갈 때 이전 경기의 클라이언트 상태를 초기화합니다."""
+    global practice_reverse, pending_reverse_shot
     global match_spawn_index
     global match_result, result_started_at, system_message, heal_token, active_rune_tile, last_effect_tick, easter_egg_found, easter_egg_flash_until
     global pending_heal_amount, vision_skill_until, shield_hp, shield_token, haste_until
@@ -1317,6 +1294,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global flaregun_used, flagdown_reward_notice, flagdown_reward_notice_until
     global flagdown_reward_notice_image
     global spawn_tiles, spawn_tile_x, spawn_tile_y
+    global grab_hook, grab_hook_id, grab_last_update_ms
+    global local_hook_pull_owner_id
     if regenerate_world:
         world_seed = (
             random.SystemRandom().getrandbits(32)
@@ -1343,6 +1322,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
         active_black_holes, active_plasma_beams, active_aim_locks,
         supply_drops, pending_treasure_destroys, pending_furniture_destroys,
         pending_hit_events, pending_weapon_effect_requests,
+        pending_hook_hit_requests, pending_hook_launch_requests,
+        pending_hook_release_requests,
         wards, rune_alerts, damage_numbers,
     ):
         collection.clear()
@@ -1375,14 +1356,23 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     processed_kill_event_ids.clear()
     processed_suicide_effect_ids.clear()
     processed_teleport_effect_ids.clear()
+    processed_grab_effect_ids.clear()
+    remote_grab_effects.clear()
     bat_launch_animations.clear()
     teleport_animations.clear()
     particles.particles.clear()
     server_players.clear()
     skill_cooldowns.clear()
+    practice_reverse = ReverseRound()
+    pending_reverse_shot = None
+    grab_hook = GrabHook()
+    grab_hook_id = 0
+    local_hook_pull_owner_id = None
+    grab_last_update_ms = pygame.time.get_ticks()
     clear_selected_skill()
     owned_skills.clear()
     add_skill_to_inventory("플레어건")
+    add_skill_to_inventory(REVERSE_SKILL_NAME)
     for slot in quick_slots:
         slot.assigned_skill = None
     refresh_skill_inventory()
@@ -1459,6 +1449,8 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     visibility_polygon_cache.clear()
     my_player.Hp = my_player.MaxHp
     health_bar_animation.reset()
+    admin_panel.reset()
+    my_player.admin_speed_multiplier = 1.0
     my_player.protected_base_rects = ()
     my_player.is_dashing = False
     if not isinstance(match_spawn_index, int):
@@ -1535,11 +1527,22 @@ def MainView():
                 ScreenState = "SettingsView"
 
 
+def apply_settings_key(key):
+    global settings_key_waiting, key_conflict_notice_until
+    if key != pygame.K_ESCAPE:
+        if not rebind_key(settings_key_waiting, key):
+            key_conflict_notice_until = pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
+            return
+        save_settings()
+    key_conflict_notice_until = 0
+    settings_key_waiting = None
+
+
 def SettingsView():
     global running, ScreenState, settings_key_waiting
     global key_conflict_notice_until
     conflict_notice = (
-        "해당 키는 사용중입니다."
+        "이 키는 지정할 수 없습니다."
         if pygame.time.get_ticks() < key_conflict_notice_until
         else None
     )
@@ -1584,19 +1587,7 @@ def SettingsView():
             )
             save_settings()
         elif event.type == pygame.KEYDOWN and settings_key_waiting:
-            if event.key == pygame.K_ESCAPE:
-                settings_key_waiting = None
-                continue
-            if event.key in RESERVED_KEYS:
-                continue
-            if is_key_in_use(settings_key_waiting, event.key):
-                key_conflict_notice_until = (
-                    pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
-                )
-                continue
-            key_bindings[settings_key_waiting] = event.key
-            settings_key_waiting = None
-            save_settings()
+            apply_settings_key(event.key)
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
             ScreenState = "MainView"
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -1634,20 +1625,25 @@ def SettingsView():
             save_settings()
 
 
-def begin_lobby_join(mode, ready_on_join=False):
+def _reconnect_lobby():
+    global pending_ready
+    pending_ready = None
+    if not reconnect_to_server():
+        network.lobby_status = {
+            "disconnected": True,
+            "accepted": False,
+            "message": "서버 실행 상태를 확인하세요. Esc로 돌아갈 수 있습니다.",
+        }
+
+
+def begin_lobby_join(mode):
     global ScreenState, selected_game_mode, debug_mode, local_match
-    global ready_on_lobby_join
-    global spawn_tiles, match_spawn_index
+    global pending_ready, match_spawn_index
     selected_game_mode = mode
-    ready_on_lobby_join = ready_on_join
+    pending_ready = None
     debug_mode = mode == GAME_MODE_DEBUG
     local_match = False
-    TileGene.generate_map(
-        *get_map_tile_dimensions(),
-        seed_value=network.init_data["seed"],
-        game_mode=selected_game_mode,
-    )
-    spawn_tiles = get_fixed_spawn_tiles()
+    # 서버가 확정한 맵은 게임 시작 시 한 번만 생성합니다.
     match_spawn_index = 0
     network.lobby_status = {
         "count": 0,
@@ -1655,10 +1651,13 @@ def begin_lobby_join(mode, ready_on_join=False):
         "mode": mode,
         "started": False,
         "accepted": False,
+        "message": "대기실에 접속 중입니다.",
         "confirmed": False,
     }
     network.last_lobby_request_at = 0
     ScreenState = "LoadingView"
+    if isinstance(network.client, OfflineClient):
+        _reconnect_lobby()
 
 
 def start_practice_match():
@@ -1755,64 +1754,40 @@ def LoadingView():
     global running, ScreenState, game_start_banner_until, game_start_banner_started_at
     global game_start_banner_duration_ms, debug_mode
     global local_match, selected_game_mode
-    global ready_on_lobby_join, active_world_weather
-    global MagneticZoneState
+    global pending_ready, active_world_weather
     global lobby_notice, lobby_notice_until
     global next_unique_supply_drop_at, unique_supply_notice, unique_supply_notice_until
     global match_spawn_index, spawn_tiles
     global flagdown_phase, flagdown_pick_ready, flagdown_continue_requested
+
     debug_mode = selected_game_mode == GAME_MODE_DEBUG
     if debug_mode:
         owned_skills.update(SKILL_BOOK)
         refresh_skill_inventory()
     now = pygame.time.get_ticks()
-    if now - network.last_lobby_request_at >= 100:
+    if not network.lobby_status.get("disconnected") and now - network.last_lobby_request_at >= 100:
         try:
-            network.client.sendall(pickle.dumps({
+            network.client.sendall(protocol.dumps({
                 "type": "lobby_join",
                 "mode": selected_game_mode,
-                "ready_on_join": ready_on_lobby_join,
                 "debug_enabled": debug_mode,
                 "name": player_name.strip() or default_player_name(),
-                "spawn_tiles": (
-                    spawn_tiles
-                    if selected_game_mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN)
-                    else []
-                ),
             }))
             response = _load_network_dict(network.client.recv(4096))
             if response.get("type") == "lobby_status":
                 network.lobby_status = response
-                if response.get("accepted") is True:
-                    ready_on_lobby_join = False
-                elif (
-                    response.get("started") is True
+                if (
+                    not response.get("accepted")
+                    and response.get("started") is True
                     and response.get("mode") == selected_game_mode
                 ):
                     selected_game_mode = GAME_MODE_NORMAL
-                    ready_on_lobby_join = False
+                    pending_ready = None
                     reset_match_state()
                     lobby_notice = "매치가 이미 진행 중입니다. 관전으로 참가할 수 없습니다."
                     lobby_notice_until = pygame.time.get_ticks() + 5000
                     ScreenState = "ModeSelectView"
                     return
-                match_seed = response.get("world_seed")
-                if (
-                    response.get("accepted")
-                    and isinstance(match_seed, int)
-                    and match_seed != getattr(LoadingView, "_loaded_world_seed", None)
-                ):
-                    TileGene.generate_map(
-                        *get_map_tile_dimensions(),
-                        seed_value=match_seed,
-                        game_mode=selected_game_mode,
-                    )
-                    MagneticZoneState = MagneticZone(
-                        *get_map_tile_dimensions(),
-                        TileGene.tile_size,
-                    )
-                    spawn_tiles = get_fixed_spawn_tiles()
-                    LoadingView._loaded_world_seed = match_seed
                 if response.get("accepted"):
                     team_id = response.get("team_id")
                     team_spawn_index = response.get("team_spawn_index")
@@ -1825,7 +1800,7 @@ def LoadingView():
                         and len(team_spawn_tile) == 2
                     ):
                         try:
-                            match_spawn_index = spawn_tiles.index(tuple(team_spawn_tile))
+                            match_spawn_index = FLAGDOWN_SPAWN_TILES.index(tuple(team_spawn_tile))
                         except ValueError:
                             raise ValueError(
                                 "서버가 지정한 플래그다운 스폰 위치가 올바르지 않습니다."
@@ -1846,21 +1821,20 @@ def LoadingView():
         except (
             OSError,
             EOFError,
-            pickle.PickleError,
             KeyError,
             TypeError,
             ValueError,
             OverflowError,
         ) as error:
             print(f"로비 응답 오류: {error}")
-            reconnect_to_server()
-            network.last_lobby_request_at = 0
+            _reconnect_lobby()
         network.last_lobby_request_at = now
 
     lobby_controls = main_screen.draw_loading(
         network.lobby_status,
         selected_game_mode,
         MAX_PLAYERS,
+        pending_ready=pending_ready is True,
     )
 
     if (
@@ -1902,6 +1876,9 @@ def LoadingView():
                 game_start_banner_started_at + game_start_banner_duration_ms
             )
             ScreenState = "GameView"
+        game_start_banner_until = pygame.time.get_ticks() + 2000
+        ScreenState = "GameView"
+        return
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
@@ -1925,25 +1902,26 @@ def LoadingView():
                         break
             if request is not None and not network.lobby_status.get("started"):
                 try:
-                    network.client.sendall(pickle.dumps(request))
+                    network.client.sendall(protocol.dumps(request))
                     response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
                     if response.get("type") == "lobby_status":
                         network.lobby_status = response
                 except (
                     OSError,
                     EOFError,
-                    pickle.PickleError,
                     TypeError,
                     ValueError,
                     OverflowError,
                 ) as error:
                     print(f"로비 선택 응답 오류: {error}")
-                    reconnect_to_server()
-                    network.last_lobby_request_at = 0
+                    _reconnect_lobby()
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
-                leave_lobby()
+                if not network.lobby_status.get("disconnected"):
+                    leave_lobby()
+                pending_ready = None
                 ScreenState = "ModeSelectView"
+                return
             elif (
                 event.key in (pygame.K_1, pygame.K_2, pygame.K_3)
                 and selected_game_mode != GAME_MODE_DEATHMATCH
@@ -1956,7 +1934,7 @@ def LoadingView():
                     and map_index < len(options)
                 ):
                     try:
-                        network.client.sendall(pickle.dumps({
+                        network.client.sendall(protocol.dumps({
                             "type": "lobby_map_vote",
                             "map_id": options[map_index]["id"],
                         }))
@@ -1966,40 +1944,36 @@ def LoadingView():
                     except (
                         OSError,
                         EOFError,
-                        pickle.PickleError,
                         ValueError,
                         KeyError,
                         TypeError,
                         OverflowError,
                     ) as error:
                         print(f"방장 맵 선택 응답 오류: {error}")
-                        reconnect_to_server()
-                        network.last_lobby_request_at = 0
-            elif (
-                event.key == pygame.K_SPACE
-                and not (event.mod & pygame.KMOD_ALT)
-                and not network.lobby_status.get("started")
-                and network.lobby_status.get("can_confirm", False)
-            ):
-                try:
-                    network.client.sendall(pickle.dumps({
-                        "type": "lobby_ready",
-                        "ready": not network.lobby_status.get("confirmed", False),
-                    }))
-                    response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
-                    if response.get("type") == "lobby_status":
-                        network.lobby_status = response
-                except (
-                    OSError,
-                    EOFError,
-                    pickle.PickleError,
-                    TypeError,
-                    ValueError,
-                    OverflowError,
-                ) as error:
-                    print(f"준비 상태 응답 오류: {error}")
-                    reconnect_to_server()
-                    network.last_lobby_request_at = 0
+                        _reconnect_lobby()
+            elif is_space_press(event) and not network.lobby_status.get("started"):
+                if network.lobby_status.get("disconnected"):
+                    _reconnect_lobby()
+                    return
+                if pending_ready is not None:
+                    pending_ready = None
+                else:
+                    pending_ready = not network.lobby_status.get("confirmed", False)
+
+    request = lobby_ready_request(network.lobby_status, pending_ready)
+    if request is None:
+        return
+    try:
+        network.client.sendall(protocol.dumps(request))
+        response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
+        if response.get("type") != "lobby_status":
+            raise ValueError("잘못된 준비 상태 응답")
+        network.lobby_status = response
+        if response.get("confirmed") == pending_ready or response.get("started"):
+            pending_ready = None
+    except (OSError, EOFError, TypeError, ValueError, OverflowError) as error:
+        print(f"준비 상태 응답 오류: {error}")
+        _reconnect_lobby()
 
 
 def show_victory():
@@ -2045,8 +2019,9 @@ def GameOverView():
 
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -2059,8 +2034,9 @@ def VictoryView():
 
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -2076,8 +2052,9 @@ def DrawView():
     )
     for event in pygame.event.get():
         if event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_SPACE and not (event.mod & pygame.KMOD_ALT):
+            if is_space_press(event):
                 requeue_after_match()
+                return
             elif event.key == pygame.K_ESCAPE:
                 request_game_exit()
 
@@ -2988,8 +2965,9 @@ def _start_teleport_visual(x, y, now):
 
 
 def activate_quick_slot(key, reinstall=False):
+    global reverse_request_id, pending_reverse_shot
     global system_message, vision_shape_override, vision_skill_until, shield_hp, shield_token, stealth_until, stealth_token, screen_shake, next_mine_request_id
-    global flaregun_used
+    global flaregun_used, grab_hook_id
     slot_name = _quick_slot_name_for_key(key)
     if slot_name is None:
         return
@@ -3009,9 +2987,74 @@ def activate_quick_slot(key, reinstall=False):
         if skill_name in flagdown_banned_skills:
             system_message = f"이번 세트에서 이미 사용한 스킬입니다: {skill_name}"
             return
+    if not local_match and not admin_panel.skills:
+        system_message = "관리자가 스킬 사용을 제한했습니다."
+        return
     now = pygame.time.get_ticks()
     if now < local_stun_until:
         system_message = "기절 중에는 스킬을 사용할 수 없습니다."
+        return
+    if skill_name == REVERSE_SKILL_NAME:
+        remaining = skill_cooldowns.get(skill_name, 0) - now
+        if remaining > 0:
+            system_message = f"반전탄 재사용 대기: {remaining / 1000:.1f}초"
+            return
+        aim_x, aim_y = get_mouse_world_position(CameraPosX, CameraPosY)
+        dx, dy = aim_x - my_player.rect.centerx, aim_y - my_player.rect.centery
+        if math.hypot(dx, dy) < 1e-8:
+            return
+        reverse_request_id += 1
+        pending_reverse_shot = {"id": reverse_request_id, "dx": dx, "dy": dy}
+        skill_cooldowns[skill_name] = now + REVERSE_COOLDOWN_MS
+        break_stealth_on_attack()
+        system_message = "반전탄 발사!"
+        return
+    if skill_name == "그랩":
+        if now < skill_cooldowns.get(skill_name, 0):
+            remain = (skill_cooldowns[skill_name] - now) / 1000
+            system_message = f"그랩 재사용 대기: {remain:.1f}초"
+            return
+        if grab_hook.is_active:
+            system_message = "그랩 투사체를 회수할 때까지 기다려 주세요."
+            return
+        start_x, start_y = my_player.rect.center
+        target_x, target_y = get_mouse_world_position(CameraPosX, CameraPosY)
+        direction_x = target_x - start_x
+        direction_y = target_y - start_y
+        if math.hypot(direction_x, direction_y) <= 1e-9:
+            direction_x = -1 if my_player.facing_left else 1
+            direction_y = 0
+        grab_hook_id += 1
+        if not grab_hook.launch(
+            my_player, (start_x, start_y), (direction_x, direction_y), grab_hook_id
+        ):
+            system_message = "그랩 방향을 계산하지 못했습니다."
+            return
+        skill_cooldowns[skill_name] = now + GRAB_COOLDOWN_MS
+        direction_length = math.hypot(direction_x, direction_y)
+        direction_x /= direction_length
+        direction_y /= direction_length
+        pending_spectator_skill_events.append({
+            "skill": skill_name,
+            "x": start_x,
+            "y": start_y,
+            "target_x": min(
+                TileGene.map_width * TileGene.tile_size - 1,
+                max(0, start_x + direction_x * GRAB_MAX_RANGE),
+            ),
+            "target_y": min(
+                TileGene.map_height * TileGene.tile_size - 1,
+                max(0, start_y + direction_y * GRAB_MAX_RANGE),
+            ),
+        })
+        if not (practice_mode_active or local_match):
+            pending_hook_launch_requests.append({"hook_id": grab_hook_id})
+        break_stealth_on_attack()
+        particles.emit(
+            start_x, start_y, (255, 190, 85),
+            count=14, speed=85, lifetime=320, size=5,
+        )
+        system_message = "그랩 발사!"
         return
     if skill_name == "지뢰" and now < skill_cooldowns.get(skill_name, 0):
         remain = (skill_cooldowns[skill_name] - now) / 1000
@@ -3164,7 +3207,10 @@ def activate_quick_slot(key, reinstall=False):
             system_message = "밝은 시야 안에만 폭탄을 던질 수 있습니다."
             return
         break_stealth_on_attack()
-        active_bombs.append({"x": target_x, "y": target_y, "explode_at": now + BOMB_DELAY_MS})
+        active_bombs.append({
+            "x": target_x, "y": target_y, "explode_at": now + BOMB_DELAY_MS,
+            "bomb_id": now, "skill_source": skill_name, "just_armed": True,
+        })
         schedule_effect_sound(
             skill_sounds.get(skill_name),
             skill_name,
@@ -3228,6 +3274,7 @@ def activate_quick_slot(key, reinstall=False):
         active_bombs.append({
             "x": center_x,
             "y": center_y,
+            "bomb_id": now, "skill_source": skill_name, "just_armed": True,
             "explode_at": now + SUICIDE_FUSE_MS,
             "fuse_ms": SUICIDE_FUSE_MS,
             "radius": SUICIDE_RADIUS,
@@ -3684,7 +3731,7 @@ def handle_key_event(event, _mouse_pos):
         pygame.K_ESCAPE: lambda _key: request_game_exit(),
         get_key("skill_inventory"): lambda _key: toggle_inventory(),
         get_key("use_healing"): lambda _key: use_healing_item(),
-        pygame.K_v: lambda _key: cycle_vision_shape(),
+        get_key("vision"): lambda _key: cycle_vision_shape(),
         get_key("slot_q"): lambda _key: activate_quick_slot(
             _key, reinstall=bool(event.mod & pygame.KMOD_SHIFT)
         ),
@@ -3696,7 +3743,7 @@ def handle_key_event(event, _mouse_pos):
         ),
         get_key("reload"): lambda _key: reload_weapon(),
         get_key("skill_action"): lambda _key: activate_skill_or_reload(_key),
-        pygame.K_x: lambda _key: remove_mine_or_ward_at_cursor(),
+        get_key("remove_device"): lambda _key: remove_mine_or_ward_at_cursor(),
     }
     key_action = key_actions.get(event.key)
     if key_action is not None:
@@ -4484,13 +4531,9 @@ def _draw_black_holes(surface, now):
 def _apply_pull_to_player(player, hole_x, hole_y, strength):
     center_x = player.X + player.rect.width / 2
     center_y = player.Y + player.rect.height / 2
-    dx = hole_x - center_x
-    dy = hole_y - center_y
-    distance = max(1.0, math.hypot(dx, dy))
-    if distance > BLACK_HOLE_RADIUS:
-        return
-    force = strength * (1.0 - distance / BLACK_HOLE_RADIUS) * 10
-    player.Move(dx / distance * force, dy / distance * force)
+    dx, dy = black_hole_pull(center_x, center_y, hole_x, hole_y, strength)
+    if dx or dy:
+        player.Move(dx, dy)
 
 
 def _update_black_holes(now, frame_server_players, is_practice_mode):
@@ -4861,17 +4904,7 @@ def handle_settings_overlay_event(event):
         running = False
     elif event.type == pygame.KEYDOWN:
         if settings_key_waiting:
-            if event.key == pygame.K_ESCAPE:
-                settings_key_waiting = None
-            elif event.key not in RESERVED_KEYS:
-                if is_key_in_use(settings_key_waiting, event.key):
-                    key_conflict_notice_until = (
-                        pygame.time.get_ticks() + KEY_CONFLICT_NOTICE_MS
-                    )
-                else:
-                    key_bindings[settings_key_waiting] = event.key
-                    settings_key_waiting = None
-                    save_settings()
+            apply_settings_key(event.key)
         elif event.key in (pygame.K_ESCAPE, pygame.K_F1):
             settings_overlay_open = False
             save_settings()
@@ -4951,7 +4984,7 @@ def handle_settings_overlay_event(event):
         save_settings()
 
 
-def handle_game_events():
+def handle_game_events(online):
     global settings_overlay_open, settings_key_waiting, mouse_fire_hold
     mouse_pos = pygame.mouse.get_pos()
     event_handlers = {
@@ -4960,8 +4993,14 @@ def handle_game_events():
         pygame.MOUSEBUTTONDOWN: handle_mouse_down,
         pygame.MOUSEBUTTONUP: handle_mouse_up,
     }
+    available = network.init_data.get("admin_available", False) and getattr(network.client, "secure", False)
+    if available and network.init_data.get("admin_version") != protocol.ADMIN_VERSION:
+        available = None
     for event in pygame.event.get():
-        if event.type == pygame.KEYDOWN and event.key == pygame.K_F1:
+        if online and not settings_overlay_open and admin_panel.handle(event, available):
+            mouse_fire_hold = False
+            continue
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_F1 and not (settings_overlay_open and settings_key_waiting):
             settings_overlay_open = not settings_overlay_open
             settings_key_waiting = None
             mouse_fire_hold = False
@@ -5023,7 +5062,8 @@ def spectator_frame():
         "spectator_skill_events": [],
     })
     try:
-        network.client.sendall(pickle.dumps(spectator_payload))
+        admin_panel.exchange(network.client)
+        network.client.sendall(protocol.dumps(spectator_payload))
         server_raw = network.client.recv(NETWORK_BUFFER_SIZE)
         if not server_raw:
             raise ConnectionError("서버가 관전 스냅샷 연결을 종료했습니다.")
@@ -5051,6 +5091,7 @@ def spectator_frame():
         pending_spectator_skill_events.clear()
 
         own_snapshot = server_players.get(network.player_id, {})
+        admin_panel.sync(own_snapshot, pygame.time.get_ticks())
         winner_ids = own_snapshot.get("winner_ids", [])
         if own_snapshot.get("match_draw"):
             show_draw()
@@ -5066,12 +5107,12 @@ def spectator_frame():
     except (
         OSError,
         EOFError,
-        pickle.PickleError,
         KeyError,
         TypeError,
         ValueError,
         OverflowError,
     ) as error:
+        admin_panel.reset()
         print(f"관전 네트워크 데이터/통신 오류: {error}")
         if reconnect_to_server():
             reset_match_state()
@@ -5085,6 +5126,7 @@ def spectator_frame():
         server_players,
         IML.Player,
         spectator_mode.selected_player_id,
+        show_hud=not admin_panel.blocked(pygame.time.get_ticks()),
         bullets=spectator_mode.get_bullet_positions(),
         skill_effects=spectator_mode.get_skill_effects(),
         weapon_image_getter=IML.GetWeaponImage,
@@ -5095,7 +5137,20 @@ def spectator_frame():
         )
 
 
+def _practice_reverse_frame(now, request, dummy_position):
+    tick = now / 1000
+    owner = network.player_id
+    actors = {owner: {"posX": my_player.X, "posY": my_player.Y, "hp": my_player.Hp}}
+    practice_reverse.sync_dummy(owner, dummy_position, TileGene)
+    if request:
+        practice_reverse.launch(owner, actors[owner], request, tick)
+    practice_reverse.advance(tick, TileGene, actors, actors, lambda a, b: False)
+    practice_reverse.write_snapshot(actors, owner, tick)
+    return actors[owner]
+
+
 def GameFrame(practice_mode: bool = False):
+    global pending_reverse_shot
     global _mine_render_surface
     global golden_sunset_started_at
     global knife_hitstop_until, knife_hitstop_frame
@@ -5121,7 +5176,9 @@ def GameFrame(practice_mode: bool = False):
     global flagdown_round_number, flagdown_phase, flagdown_banned_skills
     global third_weapon_id
     global practice_respawn_at
-    global shield_token
+    global shield_token, stealth_token, stealth_until
+    global grab_last_update_ms
+    global local_hook_pull_owner_id
 
     now = pygame.time.get_ticks()
     if now < knife_hitstop_until and knife_hitstop_frame is not None:
@@ -5130,6 +5187,11 @@ def GameFrame(practice_mode: bool = False):
         return
     if now >= knife_hitstop_until:
         knife_hitstop_frame = None
+    delta_seconds = min(
+        0.1,
+        max(0.0, (now - grab_last_update_ms) / 1000.0),
+    )
+    grab_last_update_ms = now
 
     is_practice_mode = bool(practice_mode or local_match)
     practice_mode_active = is_practice_mode
@@ -5138,7 +5200,7 @@ def GameFrame(practice_mode: bool = False):
         selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode
     )
     MousePos = pygame.mouse.get_pos()
-    handle_game_events()
+    handle_game_events(not is_practice_mode)
     now = pygame.time.get_ticks()
     if spectator_mode.active:
         spectator_frame()
@@ -5190,7 +5252,8 @@ def GameFrame(practice_mode: bool = False):
         number for number in damage_numbers
         if now - number["started_at"] < number["lifetime"]
     ]
-    if my_player.Hp > 0 and mouse_fire_hold and weapon_state.config.automatic and weapon_state.can_fire():
+    if (my_player.Hp > 0 and mouse_fire_hold and not (admin_panel.panel_open or admin_panel.manage_open)
+            and weapon_state.config.automatic and weapon_state.can_fire()):
         fire_bullet()
 
     Weapon_Pos = pygame.mouse.get_pos()
@@ -5209,14 +5272,25 @@ def GameFrame(practice_mode: bool = False):
     my_player.normal_speed = PLAYER_NORMAL_SPEED + haste_bonus + knife_speed_bonus
     my_player.sprint_speed = PLAYER_SPRINT_SPEED + haste_bonus + knife_speed_bonus
     my_player.dash_speed = PLAYER_DASH_SPEED + haste_bonus + knife_dash_bonus
+    my_player.admin_speed_multiplier = 1.0 if is_practice_mode else admin_panel.speed
     # 근접 무기 대시는 추가 속도만 적용하며, 지속 시간은 기본 대시와 같습니다.
     self_destruct_arming = any(
         bomb.get("self_destruct", False) for bomb in active_bombs
     )
+    local_hook_pull = (
+        frame_server_players.get(network.player_id, {}).get("hook_pull")
+        if not is_practice_mode
+        else None
+    )
+    if not isinstance(local_hook_pull, dict):
+        local_hook_pull_owner_id = None
+    move_input = (0, 0)
+    reverse_until = frame_server_players.get(network.player_id, {}).get("reverse_until", 0)
     if (
         my_player.Hp > 0
-        and now >= local_stun_until
+        and (now >= local_stun_until or isinstance(local_hook_pull, dict))
         and not self_destruct_arming
+        and (isinstance(local_hook_pull, dict) or not (admin_panel.open or admin_panel.panel_open or admin_panel.manage_open))
     ):
         my_player.dash_duration = PLAYER_DASH_DURATION_MS + (
             KNIFE_DASH_DURATION_BONUS_MS
@@ -5227,13 +5301,106 @@ def GameFrame(practice_mode: bool = False):
             weapon_state.weapon_id in MELEE_WEAPON_IDS
             and pygame.mouse.get_pressed(3)[2]
         )
-        my_player.handle_input(
-            dash_requested,
-            allow_dash=weapon_state.weapon_id in MELEE_WEAPON_IDS,
-        )
+        if isinstance(local_hook_pull, dict):
+            owner_id = local_hook_pull.get("owner_id")
+            if owner_id != local_hook_pull_owner_id:
+                particles.ring(
+                    my_player.rect.centerx,
+                    my_player.rect.centery,
+                    (255, 205, 110),
+                    count=22,
+                    radius=28,
+                    lifetime=420,
+                    size=4,
+                )
+                local_hook_pull_owner_id = owner_id
+            my_player.is_dashing = False
+            owner_x = local_hook_pull.get("owner_x")
+            owner_y = local_hook_pull.get("owner_y")
+            remaining_ms = local_hook_pull.get("remaining_ms", 0)
+            if (
+                not isinstance(owner_x, (int, float))
+                or not isinstance(owner_y, (int, float))
+                or remaining_ms <= 0
+            ):
+                pending_hook_release_requests.append({
+                    "owner_id": local_hook_pull.get("owner_id"),
+                })
+                my_player.is_moving = False
+            else:
+                target_x, target_y = my_player.rect.center
+                delta_x = owner_x + my_player.rect.width / 2 - target_x
+                delta_y = owner_y + my_player.rect.height / 2 - target_y
+                distance = math.hypot(delta_x, delta_y)
+                if distance <= GRAB_STOP_DISTANCE:
+                    pending_hook_release_requests.append({
+                        "owner_id": local_hook_pull.get("owner_id"),
+                    })
+                    my_player.is_moving = False
+                elif delta_seconds > 0:
+                    move_distance = min(
+                        GRAB_PULL_SPEED * delta_seconds,
+                        distance - GRAB_STOP_DISTANCE,
+                    )
+                    my_player.is_moving = my_player.Move(
+                        delta_x / distance * move_distance,
+                        delta_y / distance * move_distance,
+                    )
+                    if not my_player.is_moving:
+                        pending_hook_release_requests.append({
+                            "owner_id": local_hook_pull.get("owner_id"),
+                        })
+        else:
+            local_hook_pull_owner_id = None
+            move_input = my_player.handle_input(
+                dash_requested,
+                allow_dash=weapon_state.weapon_id in MELEE_WEAPON_IDS,
+                reversed_input=now < reverse_until,
+            )
     elif self_destruct_arming:
         my_player.is_dashing = False
         my_player.is_moving = False
+
+    hook_targets = []
+    if training_dummy is not None and training_dummy.Hp > 0:
+        hook_targets.append(
+            ("training_dummy", training_dummy.rect, training_dummy)
+        )
+    if not is_practice_mode:
+        own_team = frame_server_players.get(network.player_id, {}).get("team_id")
+        for target_id, target_info in frame_server_players.items():
+            if (
+                str(target_id) == str(network.player_id)
+                or target_info.get("hp", 0) <= 0
+                or target_info.get("hidden", False)
+            ):
+                continue
+            if (
+                selected_game_mode == GAME_MODE_FLAGDOWN
+                and target_info.get("team_id") == own_team
+            ):
+                continue
+            target_rect = pygame.Rect(
+                round(target_info.get("posX", 0)),
+                round(target_info.get("posY", 0)),
+                IML.Player.get_width(),
+                IML.Player.get_height(),
+            )
+            hook_targets.append((target_id, target_rect, target_info))
+    hit_target_id = grab_hook.update(
+        delta_seconds,
+        hook_targets,
+        TileGene.segment_wall_collision,
+    )
+    if hit_target_id is not None and not is_practice_mode:
+        pending_hook_hit_requests.append({
+            "hook_id": grab_hook.hook_id,
+            "target_id": hit_target_id,
+        })
+        particles.ring(
+            grab_hook.x, grab_hook.y, (255, 205, 110),
+            count=22, radius=28, lifetime=420, size=4,
+        )
     weapon_state.update_reload()
 
     current_tile = (
@@ -5314,7 +5481,10 @@ def GameFrame(practice_mode: bool = False):
     supply_drops = remaining_supply_drops
 
     pending_bombs = []
+    send_data["bomb_launches"] = []
     for bomb in active_bombs:
+        if bomb.pop("just_armed", False):
+            send_data["bomb_launches"].append({"id": bomb["bomb_id"], "skill": bomb["skill_source"]})
         if now < bomb["explode_at"]:
             pending_bombs.append(bomb)
             continue
@@ -5368,6 +5538,8 @@ def GameFrame(practice_mode: bool = False):
                 pending_hit_events.append({
                     "target_id": p_id,
                     "damage": explosion_damage,
+                    "skill_source": bomb["skill_source"],
+                    "bomb_id": bomb["bomb_id"],
                     "hit_part": "body",
                     "attacker_id": network.player_id,
                     "weapon_id": weapon_state.weapon_id,
@@ -5380,6 +5552,8 @@ def GameFrame(practice_mode: bool = False):
                     "clone_id": clone["clone_id"],
                     "attacker_id": network.player_id,
                     "damage": explosion_damage,
+                    "skill_source": bomb["skill_source"],
+                    "bomb_id": bomb["bomb_id"],
                     "hit_part": "body",
                     "weapon_id": weapon_state.weapon_id,
                 })
@@ -5396,6 +5570,7 @@ def GameFrame(practice_mode: bool = False):
                     "hit_part": "body",
                     "weapon_id": weapon_state.weapon_id,
                     "skill_source": "자폭",
+                    "bomb_id": bomb["bomb_id"],
                 })
         if (is_practice_mode or debug_mode) and training_dummy is not None and training_dummy.Hp > 0:
             dummy_center_x = training_dummy.rect.centerx
@@ -5435,6 +5610,22 @@ def GameFrame(practice_mode: bool = False):
 
     # ★ [정리] 서버 데이터 동기화 - 필요한 움직임 데이터만 전송
     send_data["posX"] = my_player.X
+    send_data["move_input"] = move_input
+    send_data["reverse_shot"] = pending_reverse_shot
+    send_data["reverse_dummy"] = (
+        (training_dummy.X, training_dummy.Y)
+        if (is_practice_mode or debug_mode) and training_dummy is not None and training_dummy.Hp > 0
+        else None
+    )
+    pending_reverse_shot = None
+    reverse_view = {}
+    if is_practice_mode:
+        reverse_view = _practice_reverse_frame(now, send_data["reverse_shot"], send_data["reverse_dummy"])
+    send_data["sprint"] = my_player.sprinting
+    send_data["dash"] = my_player.is_dashing
+    send_data["teleport"] = any(
+        event.get("skill") == "텔포" for event in pending_spectator_skill_events
+    )
     send_data["posY"] = my_player.Y
     send_data["hp"] = my_player.Hp
     send_data["kill_count"] = local_kill_count
@@ -5487,6 +5678,9 @@ def GameFrame(practice_mode: bool = False):
     send_data["shield_token"] = shield_token
     send_data["shield_active"] = shield_hp > 0
     send_data["hit_events"] = list(pending_hit_events) if my_player.Hp > 0 else []
+    send_data["hook_launch_requests"] = list(pending_hook_launch_requests)
+    send_data["hook_hit_requests"] = list(pending_hook_hit_requests)
+    send_data["hook_release_requests"] = list(pending_hook_release_requests)
     send_data["mine_placement_requests"] = list(pending_mine_placements)
     send_data["mine_removal_requests"] = list(pending_mine_removal_requests)
     send_data["owned_skills"] = [
@@ -5552,7 +5746,8 @@ def GameFrame(practice_mode: bool = False):
     try:
         server_raw = None
         if not is_practice_mode:
-            network.client.sendall(pickle.dumps(send_data))
+            admin_panel.exchange(network.client)
+            network.client.sendall(protocol.dumps(send_data))
             server_raw = network.client.recv(NETWORK_BUFFER_SIZE)
             if not server_raw:
                 raise ConnectionError("서버가 동기화 연결을 종료했습니다.")
@@ -5581,9 +5776,21 @@ def GameFrame(practice_mode: bool = False):
             _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
             pending_spectator_skill_events.clear()
             pending_flagdown_used_skills.clear()
+            pending_hook_launch_requests.clear()
+            pending_hook_hit_requests.clear()
+            pending_hook_release_requests.clear()
             spectator_mode.update_snapshot(server_players)
             pending_bush_leaf_requests.clear()
             own_snapshot = server_players.get(network.player_id)
+            admin_panel.sync(own_snapshot, pygame.time.get_ticks())
+            reverse_view = own_snapshot or {}
+            if not admin_panel.skills:
+                # 차단과 겹쳐 거부된 설치 요청은 나중에 허용되어도 재전송하지 않는다.
+                pending_mine_placements.clear()
+                wards[:] = [tuple(ward) for ward in reverse_view.get("wards", wards)]
+                if stealth_token != reverse_view.get("stealth_token", stealth_token):
+                    stealth_token = reverse_view["stealth_token"]
+                    stealth_until = 0
             local_player_dead = (
                 own_snapshot is not None
                 and own_snapshot.get("hp", 0) <= 0
@@ -5801,6 +6008,23 @@ def GameFrame(practice_mode: bool = False):
                                 effect_event["target_x"], effect_event["target_y"],
                                 effect_started_at,
                             )
+                    continue
+                if skill_name == "그랩":
+                    if (
+                        event_id in processed_grab_effect_ids
+                        or str(effect_event.get("player_id"))
+                        == str(network.player_id)
+                    ):
+                        continue
+                    processed_grab_effect_ids.add(event_id)
+                    age_ms = max(0, int(effect_event.get("age_ms", 0)))
+                    remote_grab_effects.append({
+                        "x": effect_event.get("x", 0),
+                        "y": effect_event.get("y", 0),
+                        "target_x": effect_event.get("target_x", effect_event.get("x", 0)),
+                        "target_y": effect_event.get("target_y", effect_event.get("y", 0)),
+                        "started_at": now - age_ms,
+                    })
                     continue
                 if skill_name != "\uc790\ud3ed" or event_id in processed_suicide_effect_ids:
                     continue
@@ -6237,13 +6461,13 @@ def GameFrame(practice_mode: bool = False):
     except (
         OSError,
         EOFError,
-        pickle.PickleError,
         KeyError,
         TypeError,
         ValueError,
         OverflowError,
     ) as e:
-        print(f"네트워크 데이터/통신 오류: {e}")
+        admin_panel.reset()
+        print(f"네트워크 데이터/통신 오류: {type(e).__name__}")
         if reconnect_to_server():
             reset_match_state()
             local_match = False
@@ -6252,6 +6476,9 @@ def GameFrame(practice_mode: bool = False):
             return
 
 
+    sync_now = pygame.time.get_ticks()
+    skill_cooldowns[REVERSE_SKILL_NAME] = sync_now + reverse_view.get("reverse_cooldown_ms", 0)
+    hud_visible = is_practice_mode or not admin_panel.blocked(sync_now)
     # 온라인은 이번 프레임의 서버 스냅샷, 연습은 빈 원격 상태만 사용합니다.
     frame_server_players = {} if is_practice_mode else server_players
 
@@ -6421,6 +6648,50 @@ def GameFrame(practice_mode: bool = False):
         MagneticZoneState.draw(display, CameraPosX, CameraPosY, camera_zoom, zone_elapsed_ms)
     world_effects.update(effect_delta, (TileGene.map_width * TileGene.tile_size, TileGene.map_height * TileGene.tile_size))
     world_effects.draw(display, CameraPosX, CameraPosY, camera_zoom)
+    remote_grab_effects[:] = [
+        effect for effect in remote_grab_effects
+        if now - effect["started_at"]
+        <= math.hypot(
+            effect["target_x"] - effect["x"],
+            effect["target_y"] - effect["y"],
+        ) * (1 / GRAB_PROJECTILE_SPEED + 1 / GRAB_RETRACT_SPEED) * 1000
+    ]
+    for effect in remote_grab_effects:
+        start_x, start_y = effect["x"], effect["y"]
+        end_x, end_y = effect["target_x"], effect["target_y"]
+        delta_x, delta_y = end_x - start_x, end_y - start_y
+        distance = math.hypot(delta_x, delta_y)
+        travel_ms = distance / GRAB_PROJECTILE_SPEED * 1000
+        age_ms = max(0, now - effect["started_at"])
+        if age_ms <= travel_ms:
+            progress = age_ms / max(1.0, travel_ms)
+        else:
+            progress = max(
+                0.0,
+                1.0 - (age_ms - travel_ms) * GRAB_RETRACT_SPEED
+                / max(1.0, distance * 1000),
+            )
+        projectile_x = start_x + delta_x * progress
+        projectile_y = start_y + delta_y * progress
+        rope_start = tuple(round(value) for value in world_to_screen(
+            start_x, start_y, CameraPosX, CameraPosY, camera_zoom
+        ))
+        rope_end = tuple(round(value) for value in world_to_screen(
+            projectile_x, projectile_y, CameraPosX, CameraPosY, camera_zoom
+        ))
+        pygame.draw.line(
+            display, (45, 37, 32), rope_start, rope_end,
+            max(3, round(7 * camera_zoom)),
+        )
+        pygame.draw.line(
+            display, (221, 177, 101), rope_start, rope_end,
+            max(2, round(3 * camera_zoom)),
+        )
+        pygame.draw.circle(
+            display, (255, 190, 85), rope_end,
+            max(3, round(GRAB_COLLISION_RADIUS * camera_zoom)),
+        )
+    grab_hook.draw(display, CameraPosX, CameraPosY, camera_zoom)
     for beam in active_plasma_beams:
         start = world_to_screen(beam["x1"], beam["y1"], CameraPosX, CameraPosY, camera_zoom)
         end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
@@ -6467,7 +6738,7 @@ def GameFrame(practice_mode: bool = False):
                 )),
             )
     player_world_x, player_world_y = get_player_world_center(my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height())
-    if vision_skill_until > now:
+    if hud_visible and vision_skill_until > now:
         vision_screen_x, vision_screen_y = world_to_screen(
             player_world_x, player_world_y, CameraPosX, CameraPosY, camera_zoom
         )
@@ -7450,7 +7721,7 @@ def GameFrame(practice_mode: bool = False):
                 other_gun_rect = other_rotated_gun.get_rect()
                 other_gun_rect.center = (other_center_x, other_center_y)
                 display.blit(other_rotated_gun, other_gun_rect)
-        if display.get_rect().contains(other_player_bounds):
+        if hud_visible and display.get_rect().contains(other_player_bounds):
             other_name = _player_name_surface(
                 str(p_info.get("name", f"P{p_id}")),
                 team_color or (255, 230, 160),
@@ -7484,6 +7755,7 @@ def GameFrame(practice_mode: bool = False):
             camera_zoom,
             now,
             linked_player,
+            show_hud=hud_visible,
         )
 
     if debug_mode or practice_mode_active:
@@ -7501,7 +7773,7 @@ def GameFrame(practice_mode: bool = False):
         if now < local_stun_until
         else (0, 0)
     )
-    if settings["show_sound_zones"]:
+    if hud_visible and settings["show_sound_zones"]:
         draw_sound_range_mesh(
             display,
             (
@@ -7510,7 +7782,7 @@ def GameFrame(practice_mode: bool = False):
             ),
             camera_zoom,
         )
-    for marked_id, marked_player in frame_server_players.items():
+    for marked_id, marked_player in frame_server_players.items() if hud_visible else ():
         if marked_player.get("scythe_mark_ms_remaining", 0) <= 0:
             continue
         if str(marked_id) != str(network.player_id) and marked_id not in visible_player_ids:
@@ -7769,7 +8041,7 @@ def GameFrame(practice_mode: bool = False):
             max(1, round(3 * camera_zoom)),
         )
     display.blit(base_overlay, (0, 0))
-    if hawk_vision_active:
+    if hud_visible and hawk_vision_active:
         for eye_center in hawk_eye_markers:
             draw_hawk_eye_marker(display, eye_center)
         if my_player.Hp > 0:
@@ -7781,7 +8053,7 @@ def GameFrame(practice_mode: bool = False):
                 - 6,
             )
             draw_hawk_eye_marker(display, local_eye_center)
-    if flagdown:
+    if hud_visible and flagdown:
         for player_id, player_info in server_players.items():
             if (
                 str(player_id) == str(network.player_id)
@@ -7866,7 +8138,7 @@ def GameFrame(practice_mode: bool = False):
         if frame_rect.colliderect(display.get_rect()):
             display.blit(frame, frame_rect)
 
-    for p_id, p_info in frame_server_players.items():
+    for p_id, p_info in frame_server_players.items() if hud_visible else ():
         if p_id not in visible_player_ids or p_info.get("stun_ms_remaining", 0) <= 0:
             continue
         stunned_center = get_player_screen_center(
@@ -7925,7 +8197,23 @@ def GameFrame(practice_mode: bool = False):
             rotated_shotgun,
             Shotgun_rect.move(local_stun_offset_x, local_stun_offset_y),
         )
-    if my_player.Hp > 0:
+    effect_now = pygame.time.get_ticks()
+    reverse_ms = max(0, reverse_view.get("reverse_until", 0) - effect_now)
+    if hud_visible and my_player.Hp > 0 and reverse_ms:
+        draw_reverse_effect(display, (player_center_screen_x, player_center_screen_y),
+                            camera_zoom, effect_now, reverse_ms)
+    for pid in visible_player_ids if hud_visible else ():
+        info = frame_server_players[pid]
+        remaining = info.get("reverse_until", 0) - effect_now
+        if remaining > 0:
+            px, py = remote_player_render_positions.get(pid, (info["posX"], info["posY"]))
+            center = world_to_screen(px + 36, py + 36, CameraPosX, CameraPosY, camera_zoom)
+            draw_reverse_effect(display, center, camera_zoom, effect_now, remaining)
+    if (is_practice_mode or debug_mode) and training_dummy is not None and training_dummy.Hp > 0:
+        remaining = reverse_view.get("reverse_dummy_ms", 0) - (effect_now - sync_now)
+        center = world_to_screen(*training_dummy.rect.center, CameraPosX, CameraPosY, camera_zoom)
+        draw_reverse_effect(display, center, camera_zoom, effect_now, remaining)
+    if hud_visible and my_player.Hp > 0:
         local_name = GuiFont.render(player_name or "플레이어", True, (255, 230, 160))
         local_player_screen_rect = pygame.Rect(
             round((my_player.rect.x - CameraPosX) * camera_zoom + local_stun_offset_x),
@@ -7942,7 +8230,7 @@ def GameFrame(practice_mode: bool = False):
                 )
             ),
         )
-    if now < local_stun_until:
+    if hud_visible and now < local_stun_until:
         draw_stun_effect(
             display,
             player_center_screen_x + local_stun_offset_x,
@@ -7951,7 +8239,7 @@ def GameFrame(practice_mode: bool = False):
             now,
         )
 
-    for alert_x, alert_y, remaining_ms in rune_alerts:
+    for alert_x, alert_y, remaining_ms in rune_alerts if hud_visible else ():
         alert_screen_x, alert_screen_y = world_to_screen(
             alert_x, alert_y, CameraPosX, CameraPosY, camera_zoom
         )
@@ -7979,19 +8267,20 @@ def GameFrame(practice_mode: bool = False):
         )
 
     # 조준선은 로컬 화면에만 그리므로 다른 플레이어에게 동기화되지 않습니다.
-    draw_local_aim_ray(
-        display,
-        player_center_screen_x,
-        player_center_screen_y,
-        Weapon_Angle,
-        CameraPosX,
-        CameraPosY,
-        camera_zoom,
-        TileGene,
-        AIM_RAY_DISTANCE,
-    )
+    if hud_visible:
+        draw_local_aim_ray(
+            display,
+            player_center_screen_x,
+            player_center_screen_y,
+            Weapon_Angle,
+            CameraPosX,
+            CameraPosY,
+            camera_zoom,
+            TileGene,
+            AIM_RAY_DISTANCE,
+        )
 
-    for aim_lock in active_aim_locks:
+    for aim_lock in active_aim_locks if hud_visible else ():
         if now < aim_lock["started_at"]:
             continue
         lock_x, lock_y = aim_lock["x"], aim_lock["y"]
@@ -8049,6 +8338,9 @@ def GameFrame(practice_mode: bool = False):
             display.blit(range_text, range_rect)
 
     # 시야 밖에 있어도 총알은 항상 보이도록 최종 레이어에서 다시 그립니다.
+    for shot in reverse_view.get("reverse_shots", ()):
+        center = world_to_screen(shot["x"], shot["y"], CameraPosX, CameraPosY, camera_zoom)
+        draw_reverse_shot(display, center, shot["dx"], shot["dy"], camera_zoom)
     for bullet in bullets:
         bullet.draw(display, CameraPosX, CameraPosY, camera_zoom, force_visible=True)
         if bullet.is_active and bullet.stun_ms:
@@ -8079,7 +8371,7 @@ def GameFrame(practice_mode: bool = False):
                 comet_frames,
             )
 
-    if show_hitboxes:
+    if hud_visible and show_hitboxes:
         draw_player_hitboxes(
             display,
             my_player.head_hitbox,
@@ -8113,7 +8405,7 @@ def GameFrame(practice_mode: bool = False):
 
     # 폭탄과 폭발 범위는 시야 효과 위에 표시합니다.
     for supply in supply_drops:
-        draw_supply_drop(display, supply, CameraPosX, CameraPosY, camera_zoom, SUPPLY_COLORS, now)
+        draw_supply_drop(display, supply, CameraPosX, CameraPosY, camera_zoom, SUPPLY_COLORS, now, show_hud=hud_visible)
 
     for bomb in active_bombs:
         bomb_screen = world_to_screen(bomb["x"], bomb["y"], CameraPosX, CameraPosY, camera_zoom)
@@ -8272,27 +8564,29 @@ def GameFrame(practice_mode: bool = False):
             )
 
     particles.draw(display, CameraPosX, CameraPosY, camera_zoom)
-    draw_damage_numbers(display, damage_numbers, CameraPosX, CameraPosY, camera_zoom, GuiFont, now)
+    if hud_visible:
+        draw_damage_numbers(display, damage_numbers, CameraPosX, CameraPosY, camera_zoom, GuiFont, now)
     _draw_black_holes(display, now)
     for bullet in bullets + remote_bullets:
         if bullet.is_active and bullet.weapon_id == "blackhole_generator":
             bullet.draw(display, CameraPosX, CameraPosY, camera_zoom, force_visible=True)
 
-    if easter_egg_found and now < easter_egg_flash_until:
+    if hud_visible and easter_egg_found and now < easter_egg_flash_until:
         egg_text = GuiFont.render("THE SECRET IS WATCHING", True, (120, 230, 255))
         display.blit(egg_text, egg_text.get_rect(center=(ScreenX // 2, 120)))
 
     for ward_x, ward_y in wards:
-        draw_skill_range(
-            display,
-            ward_x,
-            ward_y,
-            WARD_VISION_RADIUS,
-            CameraPosX,
-            CameraPosY,
-            camera_zoom,
-            (80, 220, 255),
-        )
+        if hud_visible:
+            draw_skill_range(
+                display,
+                ward_x,
+                ward_y,
+                WARD_VISION_RADIUS,
+                CameraPosX,
+                CameraPosY,
+                camera_zoom,
+                (80, 220, 255),
+            )
         draw_ward(
             display, ward_x, ward_y, CameraPosX, CameraPosY, camera_zoom,
             IML.GetWardImage(),
@@ -8340,6 +8634,16 @@ def GameFrame(practice_mode: bool = False):
     # =================================================================
     # 📊 고정 UI 그리기 영역 (시야 레이어보다 위에 그려야 선명하게 보입니다)
     # =================================================================
+    kill_feed = [
+        event for event in kill_feed
+        if now - event.get("started_at", now) < 5000
+    ][-5:]
+    displayed_hp, hp_damage_flash = health_bar_animation.update(my_player.Hp, now)
+    for slot in quick_slots:
+        slot.update(MousePos)
+    if not hud_visible:
+        draw_game_overlays(now, frame_server_players)
+        return
     if minimap_visible:
         MiniMapRenderer.draw(
             display,
@@ -8366,10 +8670,6 @@ def GameFrame(practice_mode: bool = False):
             ),
             reveal_players=hawk_vision_active,
         )
-    kill_feed = [
-        event for event in kill_feed
-        if now - event.get("started_at", now) < 5000
-    ][-5:]
     draw_kill_feed(
         display,
         kill_feed,
@@ -8590,7 +8890,6 @@ def GameFrame(practice_mode: bool = False):
         display.blit(unique_banner, unique_banner_rect)
     ui_x = 30
     ui_y = 80  
-    displayed_hp, hp_damage_flash = health_bar_animation.update(my_player.Hp, now)
     draw_health_bar(
         display,
         ui_x,
@@ -8738,12 +9037,13 @@ def GameFrame(practice_mode: bool = False):
     
     # --- [퀵슬롯 배경과 스킬 소스창] ---
     draw_skill_panel(display)
+    if my_player.Hp > 0:
+        draw_reverse_hud(display, KillFeedFont, reverse_ms, SKILL_PANEL_Y - 10)
     hovered_skill = draw_skill_inventory(display, MousePos, inventory_open)
     draw_healing_inventory(display)
 
     # 하단 퀵슬롯 (�익슬롯은 항상 보임)
     for slot in quick_slots:
-        slot.update(MousePos)  # 호버 상태 업데이트
         slot.draw(display)
 
     teleport_panel_rect = pygame.Rect(
@@ -8858,6 +9158,10 @@ def GameFrame(practice_mode: bool = False):
             zone_status,
             zone_color,
         )
+    draw_game_overlays(now, frame_server_players)
+
+
+def draw_game_overlays(now, frame_server_players):
     if hurt_flash_started_at:
         elapsed = now - hurt_flash_started_at
         hurt_image = IML.GetHurtImage()
@@ -8867,7 +9171,7 @@ def GameFrame(practice_mode: bool = False):
                 HURT_FLASH_MAX_ALPHA * (1 - elapsed / HURT_FLASH_DURATION_MS)
             ))
             display.blit(hurt_image, (0, 0))
-    if spectator_mode.active and not settings_overlay_open:
+    if spectator_mode.active and not settings_overlay_open and not admin_panel.blocked(now):
         MiniMapRenderer.draw_spectator(
             display,
             frame_server_players,
@@ -8879,7 +9183,7 @@ def GameFrame(practice_mode: bool = False):
         )
     if settings_overlay_open:
         conflict_notice = (
-            "해당 키는 사용중입니다."
+            "이 키는 지정할 수 없습니다."
             if pygame.time.get_ticks() < key_conflict_notice_until
             else None
         )
@@ -8908,6 +9212,8 @@ def PracticeGameView():
 
 while running: 
     scene_state_before = ScreenState
+cursor_before_block = None
+while running:
     display.fill((0,0,0))
     if ScreenState == "MainView":
         MainView()
@@ -8953,6 +9259,16 @@ while running:
         and knife_hitstop_frame is None
     ):
         knife_hitstop_frame = display.copy()
+    online_view = ScreenState == "GameView" and not local_match and not settings_overlay_open
+    hide_cursor = (online_view and admin_panel.blocked(pygame.time.get_ticks())
+                   and not (admin_panel.open or admin_panel.panel_open or admin_panel.manage_open))
+    if hide_cursor and cursor_before_block is None:
+        cursor_before_block = pygame.mouse.set_visible(False)
+    elif not hide_cursor and cursor_before_block is not None:
+        pygame.mouse.set_visible(cursor_before_block)
+        cursor_before_block = None
+    if online_view:
+        admin_panel.draw(display, KillFeedFont, pygame.time.get_ticks())
     play_scheduled_effect_sounds()
     pygame.display.update() 
     clock.tick(FPS)

@@ -5,10 +5,12 @@ import re
 from pathlib import Path
 
 import pygame
+from GameRendering import draw_reverse_icon
 
 from Config import (
     MAIN_SCREEN_IMAGE_SIZES,
     PISTOL_IMAGE_SIZE,
+    REVERSE_SKILL_NAME,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SKILL_ICON_SIZE,
@@ -197,6 +199,11 @@ class Imageload:
             name: self._load_scaled_image(filename, (SKILL_ICON_SIZE, SKILL_ICON_SIZE))
             for name, filename in SKILL_ICON_FILES.items()
         }
+        reverse_icon = pygame.Surface((SKILL_ICON_SIZE, SKILL_ICON_SIZE), pygame.SRCALPHA)
+        pygame.draw.rect(reverse_icon, (60, 16, 79), reverse_icon.get_rect(), border_radius=12)
+        pygame.draw.rect(reverse_icon, (239, 77, 196), reverse_icon.get_rect(), 3, border_radius=12)
+        draw_reverse_icon(reverse_icon, reverse_icon.get_rect().center, 2)
+        self.skill_icons[REVERSE_SKILL_NAME] = reverse_icon
         self.PlasmaSkillIcon = pygame.transform.smoothscale(
             self.PlasmaGun, (SKILL_ICON_SIZE, SKILL_ICON_SIZE)
         )

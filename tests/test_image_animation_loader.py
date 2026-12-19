@@ -81,6 +81,14 @@ class ImageAnimationLoaderTests(unittest.TestCase):
         self.assertLessEqual(shotgun.get_width(), 480)
         self.assertLessEqual(smg.get_width(), 480)
 
+    def test_dirt_tile_is_loaded_for_flagdown_pick_cards(self):
+        loader = Imageload.__new__(Imageload)
+        loader.root = Path(__file__).resolve().parents[1] / "Image"
+        loader.DirtTile = loader._load_scaled_image("Dirt.png", (64, 64))
+
+        self.assertIsNotNone(loader.GetDirtTile())
+        self.assertEqual(loader.GetDirtTile().get_size(), (64, 64))
+
     def test_animation_frames_are_ordered_by_numeric_suffix(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

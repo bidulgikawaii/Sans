@@ -201,7 +201,14 @@ class Imageload:
             self.PlasmaGun, (SKILL_ICON_SIZE, SKILL_ICON_SIZE)
         )
         self.Protect = self._load_image_file(self.root / "Protect.png")
-        self.GrassTile = self._load_scaled_image("GrassTile.png", (64, 64))
+        self.GrassTile = self._load_scaled_image("Grass.jpg", (64, 64))
+        if self.GrassTile is None:
+            self.GrassTile = self._load_scaled_image("GrassTile.png", (64, 64))
+        self.DirtTile = self._load_scaled_image("Dirt.png", (64, 64))
+        self.WaterTile = self._load_scaled_image("water.png", (64, 64))
+        self.UnbreakableTile = self._load_scaled_image(
+            "UnbreakAbleTile.png", (64, 64)
+        )
 
     @staticmethod
     def _load_image_file(path):
@@ -524,3 +531,12 @@ class Imageload:
 
     def GetGrassTile(self):
         return self.GrassTile
+
+    def GetDirtTile(self):
+        return self.DirtTile
+
+    def GetWaterTile(self):
+        return self.WaterTile
+
+    def GetUnbreakableTile(self):
+        return self.UnbreakableTile

@@ -3,6 +3,7 @@ import time
 import pygame
 from FontAssets import get_game_font
 from Config import (
+    FLAGDOWN_RESULT_DURATION_MS,
     TELEPORT_COOLDOWN_MS,
     SPIRIT_TRIAL_CLONE_BLINK_START_MS,
     SPIRIT_TRIAL_CLONE_LIFETIME_MS,
@@ -31,48 +32,71 @@ GOLDEN_REVOLVER_DISPLAY_WORLD_SIZE = 66
 PLASMA_WEAPON_DISPLAY_SIZE = 128
 
 
+def flagdown_result_messages(winning_team):
+    if winning_team not in (0, 1):
+        return "라운드 무승부", ""
+    winner = "청팀" if winning_team == 0 else "홍팀"
+    loser = "홍팀" if winning_team == 0 else "청팀"
+    return f"{winner} 승리", f"{loser} 패배"
+
+
+def flagdown_result_remaining_ms(started_at, now):
+    return max(0, FLAGDOWN_RESULT_DURATION_MS - max(0, now - started_at))
+
+
+def flagdown_gauge_rect(panel_rect, team_id):
+    position_index = 1 - team_id
+    return pygame.Rect(
+        panel_rect.left + 24 + position_index * 300,
+        panel_rect.top + 68,
+        260,
+        16,
+    )
+
+
 def draw_game_start_cinematic(surface, title_surface, elapsed_ms, duration_ms):
     duration_ms = max(1, duration_ms)
     progress = max(0.0, min(1.0, elapsed_ms / duration_ms))
-    intro_progress = min(1.0, max(0.0, elapsed_ms / 850))
+    intro_progress = min(1.0, max(0.0, elapsed_ms / 900))
     overlay = _game_start_overlays.get(surface.get_size())
     if overlay is None:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         _game_start_overlays[surface.get_size()] = overlay
     overlay.fill((0, 0, 0, 0))
 
-    veil_alpha = round(58 * (1 - progress) ** 0.7)
+    veil_alpha = round(42 * (1 - progress) ** 0.7)
     overlay.fill((5, 8, 20, veil_alpha))
     center = surface.get_rect().center
-    max_radius = round(math.hypot(*surface.get_size()) * 0.62)
-    ring_radius = max(1, round(max_radius * intro_progress))
-    ring_alpha = round(190 * (1 - intro_progress))
-    for radius_offset in (0, -28):
-        radius = max(1, ring_radius + radius_offset)
-        pygame.draw.circle(
-            overlay,
-            (255, 211, 120, ring_alpha),
-            center,
-            radius,
-            width=max(1, round(4 * (1 - intro_progress) + 1)),
-        )
-    ray_length = round(max_radius * min(1.0, intro_progress * 1.5))
-    for ray_index in range(16):
-        angle = math.tau * ray_index / 16
-        endpoint = (
-            round(center[0] + math.cos(angle) * ray_length),
-            round(center[1] + math.sin(angle) * ray_length),
-        )
-        pygame.draw.line(
-            overlay,
-            (255, 213, 135, round(72 * (1 - progress))),
-            center,
-            endpoint,
-            2,
-        )
+    width, height = surface.get_size()
+    opening = round(width * 0.58 * intro_progress)
+    seam_alpha = round(220 * (1 - intro_progress))
+    left_edge = center[0] - opening
+    right_edge = center[0] + opening
+    jagged_offsets = (0, -22, 12, -16, 20, -8, 0)
+    edge_y = [round(index * height / (len(jagged_offsets) - 1)) for index in range(len(jagged_offsets))]
+    left_points = [(0, 0), (left_edge, 0)]
+    right_points = [(width, 0), (right_edge, 0)]
+    for y, offset in zip(edge_y[1:-1], jagged_offsets[1:-1]):
+        left_points.append((left_edge + offset, y))
+        right_points.append((right_edge - offset, y))
+    left_points.extend(((left_edge, height), (0, height)))
+    right_points.extend(((right_edge, height), (width, height)))
+    panel_alpha = round(238 * (1 - progress * 0.45))
+    pygame.draw.polygon(overlay, (5, 12, 21, panel_alpha), left_points)
+    pygame.draw.polygon(overlay, (5, 12, 21, panel_alpha), right_points)
+    if seam_alpha:
+        for y, offset in zip(edge_y, jagged_offsets):
+            seam_x = center[0] + offset
+            pygame.draw.line(
+                overlay,
+                (255, 224, 155, seam_alpha),
+                (seam_x - 2, y),
+                (seam_x + 2, min(height, y + height // 7)),
+                max(1, round(3 * (1 - intro_progress))),
+            )
     surface.blit(overlay, (0, 0))
 
-    title_scale = 0.78 + 0.28 * min(1.0, elapsed_ms / 180)
+    title_scale = 0.86 + 0.18 * min(1.0, elapsed_ms / 220)
     title_size = (
         max(1, round(title_surface.get_width() * title_scale)),
         max(1, round(title_surface.get_height() * title_scale)),

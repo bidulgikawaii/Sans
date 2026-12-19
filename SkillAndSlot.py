@@ -9,6 +9,8 @@ from Config import (
     QUICK_SLOT_GAP_X,
     QUICK_SLOT_START_X,
     QUICK_SLOT_Y,
+    FLAGDOWN_PICK_DURATION_MS,
+    FLAGDOWN_SKILL_NAMES,
     SCREEN_HEIGHT,
     SCREEN_WIDTH,
     SKILL_ICON_SIZE,
@@ -374,7 +376,13 @@ def assign_skill_to_quick_slot(slot, skill_name):
         None,
     )
     if duplicate_slot:
-        return False
+        previous_skill = slot.assigned_skill
+        slot.assigned_skill = skill_name
+        duplicate_slot.assigned_skill = previous_skill
+        slot.emit_equip_particles(SKILL_BOOK[skill_name].color)
+        if previous_skill in SKILL_BOOK:
+            duplicate_slot.emit_equip_particles(SKILL_BOOK[previous_skill].color)
+        return True
 
     # 실제 스킬 장착 상태를 바꾸는 지점입니다.
     slot.assigned_skill = skill_name
@@ -412,6 +420,18 @@ def bind_selected_skill(key_name):
 def clear_selected_skill():
     _ui_state.selected_skill = None
 
+
+def get_selected_skill():
+    return _ui_state.selected_skill
+
+
+def set_selected_skill(skill_name):
+    _ui_state.selected_skill = (
+        skill_name
+        if skill_name in owned_skills and skill_name in FLAGDOWN_SKILL_NAMES
+        else None
+    )
+
 mouse_pos = (0, 0)
 system_message = "I를 눌러 인벤토리를 열고, 보유 스킬을 선택한 뒤 Q/E/T로 장착하세요."
 
@@ -429,6 +449,63 @@ def flagdown_pick_control_rects(screen_width, screen_height):
     ready_rect = pygame.Rect(0, 0, 300, 64)
     ready_rect.center = (screen_width // 2, screen_height - 302)
     return hint_rect, ready_rect
+
+
+def flagdown_skill_card_rects(screen_width, screen_height, skill_names):
+    columns = min(3, len(skill_names))
+    if columns == 0:
+        return {}
+    card_width, card_height = 220, 118
+    gap_x, gap_y = 18, 16
+    rows = (len(skill_names) + columns - 1) // columns
+    grid_width = columns * card_width + (columns - 1) * gap_x
+    grid_height = rows * card_height + (rows - 1) * gap_y
+    left = (screen_width - grid_width) // 2
+    top = screen_height // 2 - 285
+    return {
+        skill_name: pygame.Rect(
+            left + (index % columns) * (card_width + gap_x),
+            top + (index // columns) * (card_height + gap_y),
+            card_width,
+            card_height,
+        )
+        for index, skill_name in enumerate(skill_names)
+    }
+
+
+def flagdown_pick_remaining_ms(started_at, now):
+    return max(0, FLAGDOWN_PICK_DURATION_MS - max(0, now - started_at))
+
+
+def complete_flagdown_loadout(loadout, banned_skills):
+    completed = {
+        slot_name: skill_name
+        for slot_name, skill_name in loadout.items()
+        if slot_name in ("Q", "E", "T")
+        and skill_name in FLAGDOWN_SKILL_NAMES
+        and skill_name not in banned_skills
+    }
+    if not completed:
+        available = [
+            skill_name
+            for skill_name in FLAGDOWN_SKILL_NAMES
+            if skill_name not in banned_skills
+        ]
+        for slot_name, skill_name in zip(
+            ("Q", "E", "T"), random.sample(available, min(3, len(available)))
+        ):
+            completed[slot_name] = skill_name
+        return completed
+
+    remaining = [
+        skill_name
+        for skill_name in FLAGDOWN_SKILL_NAMES
+        if skill_name not in banned_skills and skill_name not in completed.values()
+    ]
+    for slot_name in ("Q", "E", "T"):
+        if slot_name not in completed and remaining:
+            completed[slot_name] = remaining.pop(0)
+    return completed
 
 
 def draw_skill_inventory(surface, mouse_pos, is_open):
@@ -457,12 +534,12 @@ def draw_skill_inventory(surface, mouse_pos, is_open):
     return hovered_skill
 
 
-def draw_skill_tooltip(surface, mouse_pos, skill_name):
+def draw_skill_tooltip(surface, mouse_pos, skill_name, extra_lines=()):
     if skill_name is None:
         return
     skill = SKILL_BOOK[skill_name]
     font = get_small_font()
-    lines = [f"{skill.name}", f"공격력: {skill.Power}", skill.Ability]
+    lines = [f"{skill.name}", f"공격력: {skill.Power}", skill.Ability, *extra_lines]
     rendered = [font.render(line, True, WHITE) for line in lines]
     padding = 10
     width = max(text.get_width() for text in rendered) + padding * 2

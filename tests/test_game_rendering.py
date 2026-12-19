@@ -75,6 +75,35 @@ class GameRenderingTests(unittest.TestCase):
         self.assertNotEqual(surface.get_at((8, 8)), pygame.Color(60, 70, 80, 255))
         self.assertNotEqual(surface.get_at((160, 90)), pygame.Color(60, 70, 80, 255))
 
+    def test_flagdown_result_messages_name_both_teams(self):
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(0),
+            ("청팀 승리", "홍팀 패배"),
+        )
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(1),
+            ("홍팀 승리", "청팀 패배"),
+        )
+        self.assertEqual(
+            GameRendering.flagdown_result_messages(None),
+            ("라운드 무승부", ""),
+        )
+
+    def test_flagdown_result_auto_continue_timer_expires_after_two_seconds(self):
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 1000), 2000)
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 2999), 1)
+        self.assertEqual(GameRendering.flagdown_result_remaining_ms(1000, 3000), 0)
+
+    def test_flagdown_gauge_positions_are_swapped_by_team(self):
+        panel = pygame.Rect(100, 50, 620, 128)
+
+        blue_gauge = GameRendering.flagdown_gauge_rect(panel, 0)
+        red_gauge = GameRendering.flagdown_gauge_rect(panel, 1)
+
+        self.assertGreater(blue_gauge.left, red_gauge.left)
+        self.assertEqual(red_gauge.left, panel.left + 24)
+        self.assertEqual(blue_gauge.left, panel.left + 324)
+
     def test_death_overlay_tints_scene_red_and_draws_header(self):
         surface = pygame.Surface((320, 260), pygame.SRCALPHA)
         surface.fill((100, 100, 100, 255))

@@ -223,6 +223,12 @@ def reset_flagdown_round(events, series, now):
         player = players.get(player_id)
         if player is None:
             continue
+        player["third_weapon_id"] = None
+        if player.get("weapon_id") in SPECIAL_CRATE_WEAPONS:
+            player["weapon_id"] = DEFAULT_WEAPON_ID
+            player["weapon_name"] = WEAPONS[DEFAULT_WEAPON_ID].name
+            player["magazine_ammo"] = WEAPONS[DEFAULT_WEAPON_ID].magazine_size
+            player["reserve_ammo"] = WEAPONS[DEFAULT_WEAPON_ID].reserve_ammo
         spawn_tile = lobby.team_spawn_tile(player_id)
         if (
             isinstance(spawn_tile, (list, tuple))
@@ -2246,10 +2252,9 @@ def handle_client(conn, player_id):
                     banned_skills = flagdown_series["banned_skills"].get(
                         player_id, set()
                     )
-                    for skill_name in reported_used_skills[:4]:
+                    for skill_name in reported_used_skills[:8]:
                         if (
-                            skill_name == "자폭"
-                            and skill_name in selected_skills
+                            skill_name in selected_skills
                             and skill_name not in banned_skills
                         ):
                             flagdown_series["used_skills"].setdefault(

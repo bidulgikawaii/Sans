@@ -4,6 +4,8 @@ from unittest.mock import patch
 import pygame
 
 from Config import (
+    FLAGDOWN_PICK_DURATION_MS,
+    FLAGDOWN_SKILL_NAMES,
     INVENTORY_SIZE,
     INVENTORY_X,
     INVENTORY_Y,
@@ -18,7 +20,10 @@ from SkillAndSlot import (
     QuickSlot,
     SkillWindowItem,
     _ui_state,
+    complete_flagdown_loadout,
     flagdown_pick_control_rects,
+    flagdown_pick_remaining_ms,
+    flagdown_skill_card_rects,
 )
 
 
@@ -87,6 +92,36 @@ class FlagdownPickUITests(unittest.TestCase):
 
         self.assertGreater(item._selection_progress, 0)
         self.assertLess(item._selection_progress, 1)
+
+    def test_flagdown_picker_has_three_columns_of_non_overlapping_cards(self):
+        card_rects = flagdown_skill_card_rects(
+            SCREEN_WIDTH, SCREEN_HEIGHT, FLAGDOWN_SKILL_NAMES
+        )
+
+        self.assertEqual(len(card_rects), len(FLAGDOWN_SKILL_NAMES))
+        self.assertTrue(
+            all(
+                not first.colliderect(second)
+                for index, first in enumerate(card_rects.values())
+                for second in list(card_rects.values())[index + 1:]
+            )
+        )
+
+    def test_flagdown_pick_countdown_expires_after_fifteen_seconds(self):
+        self.assertEqual(FLAGDOWN_PICK_DURATION_MS, 15_000)
+        self.assertEqual(flagdown_pick_remaining_ms(1000, 1000), 15_000)
+        self.assertEqual(flagdown_pick_remaining_ms(1000, 15_999), 1)
+        self.assertEqual(flagdown_pick_remaining_ms(1000, 16_000), 0)
+
+    def test_timeout_fills_empty_slots_without_replacing_valid_picks(self):
+        loadout = {"Q": "와드"}
+
+        completed = complete_flagdown_loadout(loadout, {"보호막"})
+
+        self.assertEqual(completed["Q"], "와드")
+        self.assertEqual(len(completed), 3)
+        self.assertNotIn("보호막", completed.values())
+        self.assertEqual(len(set(completed.values())), 3)
 
 
 if __name__ == "__main__":

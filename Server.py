@@ -100,6 +100,8 @@ from FlagdownRounds import (
     begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
+    expire_flagdown_pick,
+    flagdown_pick_remaining_ms,
     flagdown_pick_reveal_remaining_ms,
     new_flagdown_series,
     resolve_flagdown_round,
@@ -701,8 +703,16 @@ def handle_client(conn, player_id):
                                 if active_ids.issubset(
                                     flagdown_series["result_ready_players"]
                                 ):
-                                    begin_next_flagdown_pick(flagdown_series)
+                                    begin_next_flagdown_pick(
+                                        flagdown_series,
+                                        time.monotonic(),
+                                    )
                             if flagdown_series["phase"] == "pick":
+                                expire_flagdown_pick(
+                                    flagdown_series,
+                                    active_ids,
+                                    snapshot_now,
+                                )
                                 raw_loadout = client_data.get("skill_loadout")
                                 if isinstance(raw_loadout, dict):
                                     accepted_loadout = {}

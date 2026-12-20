@@ -21,6 +21,7 @@ from Config import (
 SKILL_ICON_FILES = {
     "폭탄받아라!": "Bomb.png",
     "매의 눈": "egle_Eyes.png",
+    "그랩": "Grab.png",
     "보호막": "ProtectShield.png",
     "은신": "Invis.png",
     "텔포": "Tp.png",

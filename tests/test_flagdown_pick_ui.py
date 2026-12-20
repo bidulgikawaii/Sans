@@ -6,6 +6,7 @@ import pygame
 from Config import (
     FLAGDOWN_PICK_DURATION_MS,
     FLAGDOWN_SKILL_NAMES,
+    REVERSE_SKILL_NAME,
     INVENTORY_SIZE,
     INVENTORY_X,
     INVENTORY_Y,
@@ -24,6 +25,9 @@ from SkillAndSlot import (
     flagdown_pick_control_rects,
     flagdown_pick_remaining_ms,
     flagdown_skill_card_rects,
+    flagdown_skill_scroll_limits,
+    flagdown_skill_viewport_rect,
+    clamp_flagdown_skill_scroll,
 )
 
 
@@ -106,6 +110,30 @@ class FlagdownPickUITests(unittest.TestCase):
                 for second in list(card_rects.values())[index + 1:]
             )
         )
+
+    def test_flagdown_picker_scrolls_all_registered_skills(self):
+        viewport = flagdown_skill_viewport_rect(SCREEN_WIDTH, SCREEN_HEIGHT)
+        scroll_limit = flagdown_skill_scroll_limits(
+            len(FLAGDOWN_SKILL_NAMES),
+            viewport.height,
+        )
+
+        self.assertGreater(scroll_limit, 0)
+        self.assertEqual(
+            clamp_flagdown_skill_scroll(-100, len(FLAGDOWN_SKILL_NAMES), viewport.height),
+            0,
+        )
+        self.assertEqual(
+            clamp_flagdown_skill_scroll(
+                scroll_limit + 100,
+                len(FLAGDOWN_SKILL_NAMES),
+                viewport.height,
+            ),
+            scroll_limit,
+        )
+
+    def test_reverse_shot_is_in_flagdown_registered_skills(self):
+        self.assertIn(REVERSE_SKILL_NAME, FLAGDOWN_SKILL_NAMES)
 
     def test_flagdown_pick_countdown_expires_after_fifteen_seconds(self):
         self.assertEqual(FLAGDOWN_PICK_DURATION_MS, 15_000)

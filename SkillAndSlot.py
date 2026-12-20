@@ -457,7 +457,7 @@ def flagdown_pick_control_rects(screen_width, screen_height):
     return hint_rect, ready_rect
 
 
-def flagdown_skill_card_rects(screen_width, screen_height, skill_names):
+def flagdown_skill_card_rects(screen_width, screen_height, skill_names, scroll_y=None):
     columns = min(3, len(skill_names))
     if columns == 0:
         return {}
@@ -465,9 +465,11 @@ def flagdown_skill_card_rects(screen_width, screen_height, skill_names):
     gap_x, gap_y = 18, 16
     rows = (len(skill_names) + columns - 1) // columns
     grid_width = columns * card_width + (columns - 1) * gap_x
-    grid_height = rows * card_height + (rows - 1) * gap_y
     left = (screen_width - grid_width) // 2
-    top = screen_height // 2 - 285
+    viewport = flagdown_skill_viewport_rect(screen_width, screen_height)
+    if scroll_y is None:
+        scroll_y = getattr(_ui_state, "flagdown_pick_scroll_y", 0)
+    top = viewport.top - scroll_y
     return {
         skill_name: pygame.Rect(
             left + (index % columns) * (card_width + gap_x),
@@ -477,6 +479,32 @@ def flagdown_skill_card_rects(screen_width, screen_height, skill_names):
         )
         for index, skill_name in enumerate(skill_names)
     }
+
+
+def flagdown_skill_viewport_rect(screen_width, screen_height):
+    viewport_width = 696
+    viewport_height = max(300, min(420, screen_height - 660))
+    return pygame.Rect(
+        (screen_width - viewport_width) // 2,
+        240,
+        viewport_width,
+        viewport_height,
+    )
+
+
+def flagdown_skill_scroll_limits(skill_count, viewport_height):
+    card_width, card_height = 220, 118
+    gap_y = 16
+    rows = (skill_count + 2) // 3
+    content_height = rows * card_height + max(0, rows - 1) * gap_y
+    return max(0, content_height - viewport_height)
+
+
+def clamp_flagdown_skill_scroll(scroll_y, skill_count, viewport_height):
+    return max(
+        0,
+        min(max(0, scroll_y), flagdown_skill_scroll_limits(skill_count, viewport_height)),
+    )
 
 
 def flagdown_pick_remaining_ms(started_at, now):

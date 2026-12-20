@@ -728,6 +728,7 @@ flagdown_pick_view_started_at = None
 flagdown_result_view_started_at = None
 flagdown_pick_card_hover = {}
 flagdown_pick_card_backgrounds = {}
+flagdown_pick_scroll_y = 0
 flagdown_pick_transition_out_started_at = None
 flagdown_pick_fade_surface = None
 flagdown_continue_requested = False
@@ -1277,7 +1278,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global last_processed_flagdown_reward_id
     global flagdown_round_number, flagdown_phase, flagdown_banned_skills
     global third_weapon_id
-    global flagdown_round_used_skills
+    global flagdown_round_used_skills, flagdown_pick_scroll_y
     global flagdown_pick_ready, flagdown_continue_requested
     global settings_overlay_open, settings_key_waiting, settings_dragging
     global match_completed, active_world_weather
@@ -1347,6 +1348,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     flagdown_round_used_skills.clear()
     flagdown_auto_excluded_skills.clear()
     flagdown_pick_ready = False
+    flagdown_pick_scroll_y = 0
     flagdown_continue_requested = False
     linked_clones.clear()
     known_linked_clone_ids.clear()
@@ -2179,7 +2181,7 @@ def FlagdownPickView():
     global running, system_message
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
-    global flagdown_pick_fade_surface, flagdown_pick_card_hover
+    global flagdown_pick_fade_surface, flagdown_pick_card_hover, flagdown_pick_scroll_y
     global game_start_banner_until, game_start_banner_started_at
     global game_start_banner_duration_ms, inventory_open
     is_transitioning_out = False
@@ -2187,6 +2189,7 @@ def FlagdownPickView():
     if flagdown_pick_view_started_at is None:
         flagdown_pick_view_started_at = pygame.time.get_ticks()
         flagdown_pick_card_hover.clear()
+        flagdown_pick_scroll_y = 0
         flagdown_auto_excluded_skills.clear()
     inventory_open = False
     loadout = {
@@ -2295,19 +2298,30 @@ def FlagdownPickView():
         )
     else:
         mouse_pos = pygame.mouse.get_pos()
+        viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
+        selectable_skills = [
+            skill_name
+            for skill_name in FLAGDOWN_SKILL_NAMES
+            if skill_name in owned_skills
+            and skill_name not in flagdown_banned_skills
+        ]
         card_rects = flagdown_skill_card_rects(
             ScreenX,
             ScreenY,
-            [
-                skill_name
-                for skill_name in FLAGDOWN_SKILL_NAMES
-                if skill_name in owned_skills and skill_name not in flagdown_banned_skills
-            ],
+            selectable_skills,
+            flagdown_pick_scroll_y,
         )
         hovered_skill = None
         now = pygame.time.get_ticks()
+        display.set_clip(viewport)
         for skill_name, card_rect in card_rects.items():
-            is_hovered = card_rect.collidepoint(mouse_pos)
+            is_available = (
+                skill_name in owned_skills
+                and skill_name not in flagdown_banned_skills
+            )
+            if not card_rect.colliderect(viewport):
+                continue
+            is_hovered = is_available and card_rect.collidepoint(mouse_pos)
             progress, updated_at = flagdown_pick_card_hover.get(
                 skill_name, (0.0, now)
             )
@@ -2317,7 +2331,7 @@ def FlagdownPickView():
             )
             flagdown_pick_card_hover[skill_name] = (progress, now)
             skill = SKILL_BOOK[skill_name]
-            selected = get_selected_skill() == skill_name
+            selected = is_available and get_selected_skill() == skill_name
             scale = 1.0 + 0.035 * progress
             draw_rect = card_rect.copy()
             draw_rect.size = (round(card_rect.width * scale), round(card_rect.height * scale))
@@ -2334,7 +2348,9 @@ def FlagdownPickView():
             else:
                 card_color = (25, 39, 52) if not selected else (42, 57, 55)
                 pygame.draw.rect(display, card_color, draw_rect, border_radius=8)
-            border_color = skill.color if selected else (95, 125, 140)
+            border_color = skill.color if selected else (
+                (95, 125, 140) if is_available else (75, 82, 88)
+            )
             if is_hovered:
                 border_color = tuple(
                     round(channel + (255 - channel) * progress * 0.45)
@@ -2355,12 +2371,40 @@ def FlagdownPickView():
                 display.blit(initials, initials.get_rect(center=(draw_rect.x + 43, draw_rect.y + 45)))
             name_text = KillFeedFont.render(skill_name, True, (242, 246, 245))
             display.blit(name_text, (draw_rect.x + 84, draw_rect.y + 19))
-            slot_label = next(
-                (slot.key_name for slot in quick_slots if slot.assigned_skill == skill_name),
-                "선택",
+            if not is_available:
+                slot_label = "사용됨" if skill_name in flagdown_banned_skills else "미보유"
+            else:
+                slot_label = next(
+                    (slot.key_name for slot in quick_slots if slot.assigned_skill == skill_name),
+                    "선택",
+                )
+            slot_text = get_small_font().render(
+                slot_label,
+                True,
+                skill.color if is_available else (150, 158, 164),
             )
-            slot_text = get_small_font().render(slot_label, True, skill.color)
             display.blit(slot_text, (draw_rect.right - slot_text.get_width() - 12, draw_rect.bottom - 25))
+        display.set_clip(None)
+
+        scroll_limit = flagdown_skill_scroll_limits(
+            len(selectable_skills),
+            viewport.height,
+        )
+        if scroll_limit > 0:
+            scrollbar_rect = pygame.Rect(viewport.right + 10, viewport.top, 6, viewport.height)
+            pygame.draw.rect(display, (45, 62, 74), scrollbar_rect, border_radius=3)
+            thumb_height = max(28, round(viewport.height * viewport.height / (
+                viewport.height + scroll_limit
+            )))
+            thumb_y = viewport.top + round(
+                (viewport.height - thumb_height) * flagdown_pick_scroll_y / scroll_limit
+            )
+            pygame.draw.rect(
+                display,
+                (130, 170, 190),
+                pygame.Rect(scrollbar_rect.x, thumb_y, scrollbar_rect.width, thumb_height),
+                border_radius=3,
+            )
     for slot in quick_slots:
         slot.update(pygame.mouse.get_pos())
         slot.draw(display)
@@ -2432,6 +2476,19 @@ def FlagdownPickView():
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        elif event.type == pygame.MOUSEWHEEL and not is_revealing and not is_transitioning_out:
+            viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
+            selectable_count = len([
+                skill_name
+                for skill_name in FLAGDOWN_SKILL_NAMES
+                if skill_name in owned_skills
+                and skill_name not in flagdown_banned_skills
+            ])
+            flagdown_pick_scroll_y = clamp_flagdown_skill_scroll(
+                flagdown_pick_scroll_y - event.y * 60,
+                selectable_count,
+                viewport.height,
+            )
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 request_game_exit()
@@ -2476,8 +2533,12 @@ def FlagdownPickView():
                     None,
                 )
                 if clicked_skill is not None:
-                    set_selected_skill(clicked_skill)
-                    flagdown_pick_ready = False
+                    if (
+                        clicked_skill in owned_skills
+                        and clicked_skill not in flagdown_banned_skills
+                    ):
+                        set_selected_skill(clicked_skill)
+                        flagdown_pick_ready = False
 
     fade_elapsed = max(0, pygame.time.get_ticks() - flagdown_pick_view_started_at)
     fade_progress = min(1.0, fade_elapsed / 420)

@@ -1,6 +1,7 @@
 import unittest
 
 from Config import (
+    FLAGDOWN_PICK_DURATION_MS,
     FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_ROUND_DURATION_MS,
 )
@@ -8,6 +9,7 @@ from FlagdownRounds import (
     begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
+    expire_flagdown_pick,
     flagdown_pick_reveal_remaining_ms,
     new_flagdown_series,
     resolve_flagdown_round,
@@ -108,6 +110,20 @@ class FlagdownRoundTests(unittest.TestCase):
 
         self.assertEqual(series["banned_skills"]["blue"], {"와드", "보호막"})
         self.assertEqual(series["banned_skills"]["red"], {"기절탄"})
+
+    def test_pick_timeout_auto_completes_and_starts_reveal(self):
+        series = new_flagdown_series(0.0, ("blue", "red"))
+        now = FLAGDOWN_PICK_DURATION_MS / 1000
+
+        self.assertTrue(expire_flagdown_pick(series, {"blue", "red"}, now))
+        self.assertEqual(series["phase"], "reveal")
+        self.assertEqual(
+            series["pick_ready_players"],
+            {"blue", "red"},
+        )
+        for loadout in series["skill_loadouts"].values():
+            self.assertEqual(len(loadout), 3)
+            self.assertEqual(len(set(loadout.values())), 3)
 
 
 if __name__ == "__main__":

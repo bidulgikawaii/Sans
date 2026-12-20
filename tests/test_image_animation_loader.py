@@ -7,7 +7,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
 import pygame
 
-from ImageLoad import Imageload
+from ImageLoad import Imageload, SKILL_ICON_FILES
 from GameRendering import held_weapon_display_size, tint_player_image
 
 
@@ -49,6 +49,11 @@ class ImageAnimationLoaderTests(unittest.TestCase):
         self.assertEqual(len(frames), 2)
         self.assertTrue(all(frame.get_size() == (64, 48) for frame in frames))
         self.assertTrue(all(frame.get_bounding_rect().width > 0 for frame in frames))
+
+    def test_grab_skill_uses_grab_png_icon(self):
+        self.assertEqual(SKILL_ICON_FILES["그랩"], "Grab.png")
+        grab_icon = Path(__file__).resolve().parents[1] / "Image" / "Grab.png"
+        self.assertTrue(grab_icon.is_file())
 
     def test_missing_weapon_and_skill_images_fall_back_to_plasma_gun(self):
         loader = Imageload.__new__(Imageload)

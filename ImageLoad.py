@@ -212,7 +212,12 @@ class Imageload:
         self.GrassTile = self._load_scaled_image("Grass.jpg", (64, 64))
         if self.GrassTile is None:
             self.GrassTile = self._load_scaled_image("GrassTile.png", (64, 64))
-        self.DirtTile = self._load_scaled_image("Dirt.png", (64, 64))
+        self.DirtTiles = self._load_dirt_tiles()
+        self.DirtTile = (
+            self.DirtTiles[0]
+            if self.DirtTiles
+            else self._load_scaled_image("Dirt.png", (64, 64))
+        )
         self.WaterTile = self._load_scaled_image("water.png", (64, 64))
         self.UnbreakableTile = self._load_scaled_image(
             "UnbreakAbleTile.png", (64, 64)
@@ -231,6 +236,23 @@ class Imageload:
         if image is None:
             return None
         return pygame.transform.smoothscale(image, size)
+
+    def _load_dirt_tiles(self):
+        filenames = (
+            "dirt1.jpg",
+            "dirt2.jpg",
+            "dirt3.png",
+            "dirt4.png",
+            "dirt5.png",
+        )
+        return tuple(
+            image
+            for image in (
+                self._load_scaled_image(filename, (64, 64))
+                for filename in filenames
+            )
+            if image is not None
+        )
 
     def _load_weapon_preview_image(self, filename):
         """Cache a compact source-ratio preview, separate from in-game sprites."""
@@ -542,6 +564,9 @@ class Imageload:
 
     def GetDirtTile(self):
         return self.DirtTile
+
+    def GetDirtTiles(self):
+        return self.DirtTiles
 
     def GetWaterTile(self):
         return self.WaterTile

@@ -23,6 +23,8 @@ def _generator_without_rendering():
     generator.map_height = 0
     generator.map_revision = 0
     generator.house_rects = []
+    generator._rng = random.Random(1)
+    generator._floor_variant_by_position = {}
     generator._visibility_cache = {}
     generator._vision_wall_rects = None
     generator._vision_wall_buckets = None
@@ -81,6 +83,43 @@ class TileGeneratorTests(unittest.TestCase):
         self.assertEqual(renderer.tile_images[1].get_size(), (32, 32))
         self.assertEqual(renderer.tile_images[4].get_size(), (32, 32))
         self.assertEqual(renderer.tile_images[6].get_size(), (32, 32))
+
+    def test_floor_tiles_randomly_use_stable_dirt_variants(self):
+        generator = _generator_without_rendering()
+        generator.tile_size = 32
+        generator.tile_images = {
+            0: pygame.Surface((32, 32)),
+        }
+        generator.floor_tile_images = []
+        for color in (
+            (100, 70, 50),
+            (120, 80, 55),
+            (140, 90, 60),
+            (160, 100, 65),
+            (180, 110, 70),
+        ):
+            tile_image = pygame.Surface((32, 32))
+            tile_image.fill(color)
+            generator.floor_tile_images.append(tile_image)
+        generator.world_surface = pygame.Surface((320, 320))
+
+        for tile_y in range(10):
+            for tile_x in range(10):
+                generator._draw_world_tile(
+                    tile_x,
+                    tile_y,
+                    Tile(tile_type=0, is_walkable=True),
+                )
+
+        variants = generator._floor_variant_by_position
+        self.assertEqual(set(variants.values()), set(range(5)))
+        first_variant = variants[(3, 4)]
+        generator._draw_world_tile(
+            3,
+            4,
+            Tile(tile_type=0, is_walkable=True),
+        )
+        self.assertEqual(variants[(3, 4)], first_variant)
 
     def test_teleport_landing_accepts_fractional_remaining_distance(self):
         generator = _generator_without_rendering()
@@ -169,6 +208,73 @@ class TileGeneratorTests(unittest.TestCase):
                 self.assertEqual(mirrored_tile.tile_type, tile.tile_type)
 
         self.assertGreater(len(signatures), 1)
+
+    def test_large_flagdown_map_places_requested_cover_around_center_and_sides(self):
+        generator = _generator_without_rendering()
+        width, height = 160, 120
+        center_x, center_y = width // 2, height // 2
+        generator.generate_map(
+            width,
+            height,
+            seed_value=0,
+            game_mode=GAME_MODE_FLAGDOWN,
+        )
+
+        self.assertEqual(generator.map_data[(center_x + 48, center_y - 30)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x + 50, center_y - 30)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x + 52, center_y - 30)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x + 45, center_y - 31)].tile_type, 4)
+        self.assertEqual(generator.map_data[(center_x + 41, center_y - 31)].tile_type, 4)
+        self.assertEqual(generator.map_data[(center_x - 52, center_y - 30)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x - 55, center_y - 30)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x - 40, center_y - 30)].tile_type, 4)
+        self.assertEqual(generator.map_data[(center_x + 52, center_y + 30)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x + 55, center_y + 30)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x - 50, center_y + 30)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x - 46, center_y + 30)].tile_type, 1)
+
+        self.assertEqual(generator.map_data[(center_x - 1, center_y - 7)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x, center_y - 7)].tile_type, 1)
+        self.assertEqual(generator.map_data[(center_x - 5, center_y + 2)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x - 8, center_y + 2)].tile_type, 6)
+        self.assertEqual(generator.map_data[(center_x + 7, center_y - 4)].tile_type, 4)
+
+    def test_capture_zone_overlay_uses_the_capturing_team_color(self):
+        generator = _generator_without_rendering()
+        generator.map_width = 96
+        generator.map_height = 72
+        surface_center = (64, 64)
+        camera_x = generator.map_width * 16 - surface_center[0] * 10
+        camera_y = generator.map_height * 16 - surface_center[1] * 10
+        blue_surface = pygame.Surface((128, 128))
+        red_surface = pygame.Surface((128, 128))
+        blue_surface.fill((0, 0, 0))
+        red_surface.fill((0, 0, 0))
+
+        renderer = TileRenderingMixin()
+        renderer.tile_size = generator.tile_size
+        renderer.map_width = generator.map_width
+        renderer.map_height = generator.map_height
+        renderer.draw_flagdown_capture_zone(
+            blue_surface,
+            camera_x,
+            camera_y,
+            zoom=0.1,
+            owner_team=0,
+        )
+        renderer.draw_flagdown_capture_zone(
+            red_surface,
+            camera_x,
+            camera_y,
+            zoom=0.1,
+            owner_team=1,
+        )
+
+        blue_center = blue_surface.get_at(surface_center)
+        red_center = red_surface.get_at(surface_center)
+        self.assertGreater(blue_center.b, blue_center.r)
+        self.assertGreater(red_center.r, red_center.b)
+        self.assertLess(red_center.r, 255)
 
 
 if __name__ == "__main__":

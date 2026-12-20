@@ -138,6 +138,7 @@ class MiniMap:
                     team_id,
                     self.tile_generator.tile_size,
                     self.tile_generator.map_width,
+                    self.tile_generator.map_height,
                 )
                 base_x, base_y = self._world_to_map(base_bounds[0], base_bounds[1])
                 base_right, base_bottom = self._world_to_map(

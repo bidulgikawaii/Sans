@@ -35,6 +35,25 @@ class FlagdownBaseTests(unittest.TestCase):
         self.assertTrue(intersects_flagdown_base(1, 32, 8 * 32, 72, 72))
         self.assertFalse(intersects_flagdown_base(0, 88 * 32, 8 * 32, 72, 72))
 
+    def test_large_map_bases_follow_the_scaled_spawn_rows(self):
+        blue_base = flagdown_base_bounds(0, map_width_tiles=160, map_height_tiles=120)
+        red_base = flagdown_base_bounds(1, map_width_tiles=160, map_height_tiles=120)
+
+        self.assertEqual(blue_base[1], 11 * 32)
+        self.assertEqual(blue_base[3], 100 * 32)
+        self.assertEqual(blue_base[1:], red_base[1:])
+        self.assertTrue(
+            intersects_flagdown_base(
+                0,
+                156 * 32,
+                107 * 32,
+                72,
+                72,
+                map_width_tiles=160,
+                map_height_tiles=120,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

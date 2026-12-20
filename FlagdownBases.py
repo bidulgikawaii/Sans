@@ -4,9 +4,9 @@ import math
 
 from Config import (
     FLAGDOWN_BASE_DEPTH_TILES,
-    FLAGDOWN_BASE_END_Y_TILE,
-    FLAGDOWN_BASE_START_Y_TILE,
+    FLAGDOWN_MAP_HEIGHT_TILES,
     FLAGDOWN_MAP_WIDTH_TILES,
+    flagdown_team_spawn_tiles,
 )
 
 
@@ -14,9 +14,18 @@ def flagdown_base_bounds(
     team_id,
     tile_size=32,
     map_width_tiles=FLAGDOWN_MAP_WIDTH_TILES,
+    map_height_tiles=FLAGDOWN_MAP_HEIGHT_TILES,
 ):
     if team_id not in (0, 1):
         return None
+    spawn_rows = tuple(
+        y for _x, y in flagdown_team_spawn_tiles(
+            map_width_tiles,
+            map_height_tiles,
+        )[0]
+    )
+    base_start_y = min(spawn_rows) - 2
+    base_end_y = max(spawn_rows) + 4
     left_tile = (
         map_width_tiles - FLAGDOWN_BASE_DEPTH_TILES
         if team_id == 0
@@ -24,9 +33,9 @@ def flagdown_base_bounds(
     )
     return (
         left_tile * tile_size,
-        FLAGDOWN_BASE_START_Y_TILE * tile_size,
+        base_start_y * tile_size,
         FLAGDOWN_BASE_DEPTH_TILES * tile_size,
-        (FLAGDOWN_BASE_END_Y_TILE - FLAGDOWN_BASE_START_Y_TILE) * tile_size,
+        (base_end_y - base_start_y) * tile_size,
     )
 
 
@@ -38,6 +47,7 @@ def intersects_flagdown_base(
     height,
     tile_size=32,
     map_width_tiles=FLAGDOWN_MAP_WIDTH_TILES,
+    map_height_tiles=FLAGDOWN_MAP_HEIGHT_TILES,
 ):
     if team_id not in (0, 1):
         return False
@@ -50,7 +60,12 @@ def intersects_flagdown_base(
     x, y, width, height = values
     if width <= 0 or height <= 0:
         return True
-    bounds = flagdown_base_bounds(team_id, tile_size, map_width_tiles)
+    bounds = flagdown_base_bounds(
+        team_id,
+        tile_size,
+        map_width_tiles,
+        map_height_tiles,
+    )
     if bounds is None:
         return False
     base_x, base_y, base_width, base_height = bounds
@@ -70,6 +85,7 @@ def intersects_enemy_flagdown_base(
     height,
     tile_size=32,
     map_width_tiles=FLAGDOWN_MAP_WIDTH_TILES,
+    map_height_tiles=FLAGDOWN_MAP_HEIGHT_TILES,
 ):
     if team_id not in (0, 1):
         return False
@@ -81,4 +97,5 @@ def intersects_enemy_flagdown_base(
         height,
         tile_size,
         map_width_tiles,
+        map_height_tiles,
     )

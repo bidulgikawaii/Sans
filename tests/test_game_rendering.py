@@ -34,6 +34,24 @@ class GameRenderingTests(unittest.TestCase):
         self.assertEqual(draw.call_args.args[5], (150, 255, 170))
         self.assertFalse(draw.call_args.kwargs["dim"])
 
+    def test_rotate_then_scale_preserves_the_original_output_dimensions(self):
+        source = pygame.Surface((61, 35), pygame.SRCALPHA)
+
+        for angle in (0, 15, 37, 45, 90, 135, 270):
+            with self.subTest(angle=angle):
+                expected = pygame.transform.rotate(
+                    pygame.transform.scale(source, (640, 360)),
+                    angle,
+                )
+
+                actual = GameRendering.rotate_then_scale(
+                    source,
+                    (640, 360),
+                    angle,
+                )
+
+                self.assertEqual(actual.get_size(), expected.get_size())
+
     def test_cooldown_indicator_can_leave_icon_background_undimmed(self):
         surface = pygame.Surface((60, 60))
         surface.fill((100, 100, 100))

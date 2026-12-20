@@ -1,5 +1,5 @@
 from Config import (
-    FLAGDOWN_SPAWN_TILES, GAME_MODE_FLAGDOWN, MAX_PLAYERS,
+    GAME_MODE_FLAGDOWN, MAX_PLAYERS, flagdown_team_spawn_tiles,
     SPAWN_MIN_X, SPAWN_MIN_Y, SPAWN_MAX_X, SPAWN_MAX_Y,
 )
 
@@ -7,7 +7,11 @@ from Config import (
 def fixed_spawn_tiles(terrain, mode):
     """맵 전역의 안전 지점에서 서로 멀리 떨어진 스폰 좌표를 고릅니다."""
     if mode == GAME_MODE_FLAGDOWN:
-        return list(FLAGDOWN_SPAWN_TILES)
+        team_spawns = flagdown_team_spawn_tiles(
+            terrain.map_width,
+            terrain.map_height,
+        )
+        return [*team_spawns[0], *team_spawns[1]]
 
     def is_clear(x, y):
         return all(

@@ -15,6 +15,7 @@ BAT_SOUND_VOLUME_SCALE = 0.6
 WEAPON_SOUND_FILES = {
     "sword_swing": "Sword swing.mp3",
     "laser_shoot": "plazma shoot.mp3",
+    "blackhole_spawn": "BlackholeV2.mp3",
     "rifle_fire": "라이플 사운드.mp3",
     "rifle_reload": "라이플 장전 사운드.mp3",
     "shotgun_fire": "샷건 발사 사운드.mp3",

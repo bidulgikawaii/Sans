@@ -63,6 +63,7 @@ class TileGenerator(TileRenderingMixin):
         self.world_surface = None
         self._scaled_world_surface = None
         self._scaled_world_zoom = None
+        self._floor_variant_by_position = {}
         # 플레이어와 목표 지점의 타일 단위 시야 판정 캐시입니다.
         self._visibility_cache = {}
         # 시야 계산에 사용할 벽 타일 목록입니다.
@@ -81,8 +82,8 @@ class TileGenerator(TileRenderingMixin):
         """시드로 맵을 재현하고 게임 전체 난수 상태는 변경하지 않습니다."""
         if game_mode == GAME_MODE_FLAGDOWN:
             self.generate_flagdown_map(
-                FLAGDOWN_MAP_WIDTH_TILES,
-                FLAGDOWN_MAP_HEIGHT_TILES,
+                width_tiles,
+                height_tiles,
                 seed_value=seed_value,
             )
             return
@@ -91,6 +92,7 @@ class TileGenerator(TileRenderingMixin):
 
         self.game_mode = game_mode
         self.map_data.clear() # 기존 데이터 초기화
+        self._floor_variant_by_position = {}
         self.map_width = width_tiles
         self.map_height = height_tiles
         self.map_revision += 1
@@ -190,6 +192,7 @@ class TileGenerator(TileRenderingMixin):
         self._rng = random.Random(seed_value)
         self.game_mode = GAME_MODE_FLAGDOWN
         self.map_data.clear()
+        self._floor_variant_by_position = {}
         self.map_width = width_tiles
         self.map_height = height_tiles
         self.map_revision += 1
@@ -293,6 +296,10 @@ class TileGenerator(TileRenderingMixin):
                     if (
                         (tile_x - pool_x) ** 2 + (tile_y - pool_y) ** 2
                         > radius ** 2
+                        or math.hypot(
+                            tile_x - center_x,
+                            tile_y - center_y,
+                        ) <= clear_radius
                         or not 0 < tile_x < width_tiles - 1
                         or not 0 < tile_y < height_tiles - 1
                     ):
@@ -304,33 +311,15 @@ class TileGenerator(TileRenderingMixin):
                             is_walkable=True,
                         )
 
+        if (
+            width_tiles > FLAGDOWN_MAP_WIDTH_TILES
+            or height_tiles > FLAGDOWN_MAP_HEIGHT_TILES
+        ):
+            self._place_large_flagdown_cover(center_x, center_y)
+
         if getattr(self, "headless", False):
             return
         self._build_world_surface()
-        zone_surface = pygame.Surface(
-            (FLAGDOWN_CAPTURE_RADIUS * 2, FLAGDOWN_CAPTURE_RADIUS * 2),
-            pygame.SRCALPHA,
-        )
-        pygame.draw.circle(
-            zone_surface,
-            (45, 145, 220, 82),
-            (FLAGDOWN_CAPTURE_RADIUS, FLAGDOWN_CAPTURE_RADIUS),
-            FLAGDOWN_CAPTURE_RADIUS,
-        )
-        pygame.draw.circle(
-            zone_surface,
-            (120, 220, 255, 235),
-            (FLAGDOWN_CAPTURE_RADIUS, FLAGDOWN_CAPTURE_RADIUS),
-            FLAGDOWN_CAPTURE_RADIUS - 2,
-            max(3, self.tile_size // 6),
-        )
-        self.world_surface.blit(
-            zone_surface,
-            (
-                center_x * self.tile_size - FLAGDOWN_CAPTURE_RADIUS,
-                center_y * self.tile_size - FLAGDOWN_CAPTURE_RADIUS,
-            ),
-        )
         pygame.draw.circle(
             self.world_surface,
             (235, 250, 255),
@@ -383,6 +372,47 @@ class TileGenerator(TileRenderingMixin):
         self._visibility_cache.clear()
         self._vision_wall_rects = None
         self._vision_wall_buckets = None
+
+    def _place_large_flagdown_cover(self, center_x, center_y):
+        def place(tile_type, x, y):
+            if 0 < x < self.map_width - 1 and 0 < y < self.map_height - 1:
+                self.map_data[(x, y)] = Tile(
+                    tile_type=tile_type,
+                    is_walkable=tile_type != 1,
+                )
+
+        def line(tile_type, x, y, length, step_x=1):
+            for offset in range(length):
+                place(tile_type, x + offset * step_x, y)
+
+        def l_bush(x, y, step_x=1, step_y=1, arm_length=5):
+            for offset in range(arm_length):
+                place(4, x + offset * step_x, y)
+            for offset in range(1, arm_length):
+                place(4, x, y + offset * step_y)
+
+        def pond(center_tile_x, center_tile_y, radius=3):
+            for offset_y in range(-radius, radius + 1):
+                for offset_x in range(-radius, radius + 1):
+                    if offset_x * offset_x + offset_y * offset_y <= radius * radius:
+                        place(6, center_tile_x + offset_x, center_tile_y + offset_y)
+
+        top_y = center_y - 30
+        bottom_y = center_y + 30
+        line(1, center_x + 48, top_y, 5)
+        l_bush(center_x + 45, top_y - 1, step_x=-1, step_y=1)
+        pond(center_x - 52, top_y)
+        line(4, center_x - 44, top_y, 5)
+
+        pond(center_x + 52, bottom_y)
+        line(4, center_x + 44, bottom_y, 5)
+        line(1, center_x - 50, bottom_y, 5)
+        l_bush(center_x - 43, bottom_y - 2, step_x=1, step_y=1)
+
+        pond(center_x - 5, center_y + 2)
+        l_bush(center_x + 3, center_y - 4)
+        line(1, center_x - 1, center_y - 7, 2)
+        line(4, center_x - 2, center_y + 8, 5)
 
     def _place_bushes(self):
         """집과 외곽 벽을 피해 여러 클러스터로 은신용 덤불을 배치합니다."""

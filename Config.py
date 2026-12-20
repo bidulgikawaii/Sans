@@ -48,6 +48,8 @@ SUICIDE_RESPAWN_PENALTY_MS = 2_000
 # 플래그다운 점령 반경은 픽셀, 충전 속도는 초당 퍼센트입니다.
 FLAGDOWN_MAP_WIDTH_TILES = 96
 FLAGDOWN_MAP_HEIGHT_TILES = 72
+FLAGDOWN_LARGE_MAP_WIDTH_TILES = 160
+FLAGDOWN_LARGE_MAP_HEIGHT_TILES = 120
 FLAGDOWN_SPAWN_ROWS = (8, 18, 28, 44, 54, 64)
 FLAGDOWN_TEAM_SPAWN_TILES = {
 	0: tuple((FLAGDOWN_MAP_WIDTH_TILES - 4, y) for y in FLAGDOWN_SPAWN_ROWS),
@@ -60,7 +62,7 @@ FLAGDOWN_SPAWN_TILES = (
     *FLAGDOWN_TEAM_SPAWN_TILES[0],
     *FLAGDOWN_TEAM_SPAWN_TILES[1],
 )
-FLAGDOWN_CAPTURE_RADIUS = 256
+FLAGDOWN_CAPTURE_RADIUS = 320
 FLAGDOWN_CAPTURE_RATE = 1.0
 FLAGDOWN_CAPTURE_GOAL = 100.0
 FLAGDOWN_SKILL_REWARD_INTERVAL_MS = 15_000
@@ -297,6 +299,23 @@ FLAGDOWN_TEAM_COLORS = {
     0: (65, 195, 255),
     1: (255, 90, 110),
 }
+
+
+def flagdown_team_spawn_tiles(
+    map_width_tiles=FLAGDOWN_MAP_WIDTH_TILES,
+    map_height_tiles=FLAGDOWN_MAP_HEIGHT_TILES,
+):
+    rows = tuple(
+        min(
+            map_height_tiles - 2,
+            max(1, round(row * map_height_tiles / FLAGDOWN_MAP_HEIGHT_TILES)),
+        )
+        for row in FLAGDOWN_SPAWN_ROWS
+    )
+    return {
+        0: tuple((map_width_tiles - 4, y) for y in rows),
+        1: tuple((1, y) for y in rows),
+    }
 
 # UI
 HP_FRAME_SIZE = (360, 120)

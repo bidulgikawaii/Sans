@@ -9,6 +9,9 @@ from Config import (
     FLAGDOWN_TEAM_SPAWN_TILES,
     FLAGDOWN_MAP_HEIGHT_TILES,
     FLAGDOWN_MAP_WIDTH_TILES,
+    FLAGDOWN_LARGE_MAP_HEIGHT_TILES,
+    FLAGDOWN_LARGE_MAP_WIDTH_TILES,
+    flagdown_team_spawn_tiles,
     LOBBY_START_DELAY_MS,
     MAP_HEIGHT_TILES,
     MAP_SIZE_OPTIONS,
@@ -118,14 +121,24 @@ class LobbyState:
             randomizer = random.SystemRandom()
             first_seed = randomizer.getrandbits(32)
             size_options = (
-                tuple(
-                    {
-                        "size": "fixed",
-                        "label": f"전장 {index + 1}",
-                        "width": FLAGDOWN_MAP_WIDTH_TILES,
-                        "height": FLAGDOWN_MAP_HEIGHT_TILES,
-                    }
-                    for index in range(3)
+                (
+                    tuple(
+                        {
+                            "size": "small",
+                            "label": f"소형 맵 {index + 1}",
+                            "width": FLAGDOWN_MAP_WIDTH_TILES,
+                            "height": FLAGDOWN_MAP_HEIGHT_TILES,
+                        }
+                        for index in range(2)
+                    )
+                    + (
+                        {
+                            "size": "large",
+                            "label": "대형 맵",
+                            "width": FLAGDOWN_LARGE_MAP_WIDTH_TILES,
+                            "height": FLAGDOWN_LARGE_MAP_HEIGHT_TILES,
+                        },
+                    )
                 )
                 if mode == GAME_MODE_FLAGDOWN
                 else MAP_SIZE_OPTIONS
@@ -248,8 +261,6 @@ class LobbyState:
         self.world_seeds[mode] = selected["seed"]
 
     def map_dimensions(self, mode):
-        if mode == GAME_MODE_FLAGDOWN:
-            return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
         selected = next(
             (
                 option for option in self.map_options[mode]
@@ -258,6 +269,8 @@ class LobbyState:
             None,
         )
         if selected is None:
+            if mode == GAME_MODE_FLAGDOWN:
+                return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
             return MAP_WIDTH_TILES, MAP_HEIGHT_TILES
         return selected["width"], selected["height"]
 
@@ -388,7 +401,11 @@ class LobbyState:
     def team_spawn_tile(self, player_id):
         team_id = self.team_for(player_id)
         spawn_index = self.team_spawn_index(player_id)
-        team_spawns = FLAGDOWN_TEAM_SPAWN_TILES.get(team_id)
+        map_width, map_height = self.map_dimensions(GAME_MODE_FLAGDOWN)
+        team_spawns = flagdown_team_spawn_tiles(
+            map_width,
+            map_height,
+        ).get(team_id)
         if team_spawns is None or spawn_index is None or spawn_index >= len(team_spawns):
             return None
         return team_spawns[spawn_index]

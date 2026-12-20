@@ -85,6 +85,7 @@ from GameRendering import (
     draw_sound_range_mesh,
     tint_player_image,
     smooth_player_position,
+    rotate_then_scale,
 )
 from GameAudio import (
     WEAPON_FIRE_SOUND_SEQUENCES,
@@ -207,8 +208,6 @@ player_name = generate_random_player_name()
 
 def get_map_tile_dimensions(game_mode=None):
     game_mode = game_mode or selected_game_mode
-    if game_mode == GAME_MODE_FLAGDOWN:
-        return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
     lobby_status = network.lobby_status
     dimensions = (
         lobby_status.get("map_dimensions")
@@ -221,6 +220,8 @@ def get_map_tile_dimensions(game_mode=None):
         and all(type(value) is int and value > 0 for value in dimensions)
     ):
         return dimensions
+    if game_mode == GAME_MODE_FLAGDOWN:
+        return FLAGDOWN_MAP_WIDTH_TILES, FLAGDOWN_MAP_HEIGHT_TILES
     return MAP_WIDTH_TILES, MAP_HEIGHT_TILES
 
 
@@ -827,6 +828,7 @@ def _is_enemy_flagdown_base_position(x, y, width, height):
         height,
         TileGene.tile_size,
         TileGene.map_width,
+        TileGene.map_height,
     )
 
 
@@ -1458,8 +1460,14 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     if not isinstance(match_spawn_index, int):
         match_spawn_index = 0
     if selected_game_mode == GAME_MODE_FLAGDOWN:
-        spawn_tile_x, spawn_tile_y = FLAGDOWN_SPAWN_TILES[
-            match_spawn_index % len(FLAGDOWN_SPAWN_TILES)
+        map_width, map_height = get_map_tile_dimensions()
+        team_spawns = flagdown_team_spawn_tiles(map_width, map_height)
+        flagdown_spawns = (
+            *team_spawns[0],
+            *team_spawns[1],
+        )
+        spawn_tile_x, spawn_tile_y = flagdown_spawns[
+            match_spawn_index % len(flagdown_spawns)
         ]
     else:
         spawn_tile_x, spawn_tile_y = spawn_tiles[
@@ -1810,7 +1818,18 @@ def LoadingView():
                         and len(team_spawn_tile) == 2
                     ):
                         try:
-                            match_spawn_index = FLAGDOWN_SPAWN_TILES.index(tuple(team_spawn_tile))
+                            map_width, map_height = get_map_tile_dimensions()
+                            team_spawns = flagdown_team_spawn_tiles(
+                                map_width,
+                                map_height,
+                            )
+                            flagdown_spawns = (
+                                *team_spawns[0],
+                                *team_spawns[1],
+                            )
+                            match_spawn_index = flagdown_spawns.index(
+                                tuple(team_spawn_tile)
+                            )
                         except ValueError:
                             raise ValueError(
                                 "서버가 지정한 플래그다운 스폰 위치가 올바르지 않습니다."
@@ -4276,12 +4295,9 @@ def _plasma_beam_frame(beam, frame_index):
         1,
         round(height * source_bounds.height / source_frame.get_height()),
     )
-    scaled = pygame.transform.scale(
+    beam["rendered_frame"] = rotate_then_scale(
         source_frame.subsurface(source_bounds),
         (scaled_width, scaled_height),
-    )
-    beam["rendered_frame"] = pygame.transform.rotate(
-        scaled,
         -math.degrees(beam["angle"]),
     )
     source_center_offset = pygame.Vector2(
@@ -4566,6 +4582,17 @@ def _spawn_black_hole(
         "next_damage_at": now,
         "last_bullet_pull_at": now,
     })
+    local_center = get_player_world_center(
+        my_player.X,
+        my_player.Y,
+        IML.Player.get_width(),
+        IML.Player.get_height(),
+    )
+    play_spatial_weapon_sound(
+        weapon_sounds,
+        "blackhole_spawn",
+        math.hypot(x - local_center[0], y - local_center[1]),
+    )
     if (
         replicate
         and owner_id == network.player_id
@@ -5299,6 +5326,7 @@ def GameFrame(practice_mode: bool = False):
             None if own_team is None else 1 - own_team,
             TileGene.tile_size,
             TileGene.map_width,
+            TileGene.map_height,
         )
         my_player.protected_base_rects = (
             (pygame.Rect(*enemy_base_bounds),)
@@ -5753,6 +5781,10 @@ def GameFrame(practice_mode: bool = False):
         bush_entered_at = 0
         next_bush_leaf_at = 0
     send_data["stealth"] = now < stealth_until
+    send_data["hawk_vision_remaining_ms"] = max(
+        0,
+        min(VISION_DURATION_MS, vision_skill_until - now),
+    )
     send_data["in_bush"] = in_bush
     send_data["stealth_token"] = stealth_token
     send_data["wards"] = list(wards)
@@ -6640,7 +6672,10 @@ def GameFrame(practice_mode: bool = False):
     own_team = frame_server_players.get(network.player_id, {}).get("team_id")
     friendly_base_bounds = (
         flagdown_base_bounds(
-            own_team, TileGene.tile_size, TileGene.map_width
+            own_team,
+            TileGene.tile_size,
+            TileGene.map_width,
+            TileGene.map_height,
         )
         if flagdown
         else None
@@ -6651,7 +6686,12 @@ def GameFrame(practice_mode: bool = False):
         else None
     )
     enemy_base_bounds = (
-        flagdown_base_bounds(1 - own_team, TileGene.tile_size, TileGene.map_width)
+        flagdown_base_bounds(
+            1 - own_team,
+            TileGene.tile_size,
+            TileGene.map_width,
+            TileGene.map_height,
+        )
         if flagdown and own_team in (0, 1)
         else None
     )
@@ -6718,6 +6758,25 @@ def GameFrame(practice_mode: bool = False):
     # ------------------ [게임 월드 그리기] ------------------
     display.fill((0, 0, 200))
     TileGene.draw(display, CameraPosX, CameraPosY, camera_zoom)
+    if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode:
+        own_player = frame_server_players.get(network.player_id, {})
+        capture_progress = own_player.get("flagdown_progress", {})
+        if not isinstance(capture_progress, dict):
+            capture_progress = {}
+        blue_progress = float(capture_progress.get(0, 0) or 0)
+        red_progress = float(capture_progress.get(1, 0) or 0)
+        capture_owner = (
+            0 if blue_progress > red_progress
+            else 1 if red_progress > blue_progress
+            else None
+        )
+        TileGene.draw_flagdown_capture_zone(
+            display,
+            CameraPosX,
+            CameraPosY,
+            camera_zoom,
+            capture_owner,
+        )
     zone_enabled = (
         not is_practice_mode
         and selected_game_mode != GAME_MODE_FLAGDOWN
@@ -7650,6 +7709,9 @@ def GameFrame(practice_mode: bool = False):
         if cached_id not in active_remote_ids:
             remote_player_render_positions.pop(cached_id, None)
     hawk_vision_active = vision_skill_until > now
+    local_hawk_eye_targeted = bool(
+        own_snapshot and own_snapshot.get("hawk_eye_targeted", False)
+    )
     hawk_eye_markers = []
     for p_id, p_info in remote_players.items():
         other_render_x, other_render_y = smooth_player_position(
@@ -8120,10 +8182,13 @@ def GameFrame(practice_mode: bool = False):
             max(1, round(3 * camera_zoom)),
         )
     display.blit(base_overlay, (0, 0))
-    if hud_visible and hawk_vision_active:
-        for eye_center in hawk_eye_markers:
-            draw_hawk_eye_marker(display, eye_center)
-        if my_player.Hp > 0:
+    if hud_visible:
+        if hawk_vision_active:
+            for eye_center in hawk_eye_markers:
+                draw_hawk_eye_marker(display, eye_center)
+        if my_player.Hp > 0 and (
+            hawk_vision_active or local_hawk_eye_targeted
+        ):
             local_eye_center = (
                 player_center_screen_x + local_stun_offset_x,
                 player_center_screen_y

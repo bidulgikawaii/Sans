@@ -4,18 +4,32 @@ import random
 
 import pygame
 
+from Config import FLAGDOWN_CAPTURE_RADIUS, FLAGDOWN_TEAM_COLORS
+
 
 class TileRenderingMixin:
     def _load_placeholder_images(self):
         """맵의 각 타일 종류에 사용할 Surface를 준비합니다."""
-        floor = self.IML.GetDirtTile()
-        if floor is None:
-            floor = self.IML.GetGrassTile()
-        if floor.get_size() != (self.tile_size, self.tile_size):
-            floor = pygame.transform.smoothscale(
-                floor, (self.tile_size, self.tile_size)
+        get_dirt_tiles = getattr(self.IML, "GetDirtTiles", None)
+        floor_tiles = (
+            tuple(tile for tile in get_dirt_tiles() if tile is not None)
+            if callable(get_dirt_tiles)
+            else ()
+        )
+        if not floor_tiles:
+            floor = self.IML.GetDirtTile()
+            if floor is None:
+                floor = self.IML.GetGrassTile()
+            floor_tiles = (floor,)
+        self.floor_tile_images = tuple(
+            tile
+            if tile.get_size() == (self.tile_size, self.tile_size)
+            else pygame.transform.smoothscale(
+                tile, (self.tile_size, self.tile_size)
             )
-        self.tile_images[0] = floor
+            for tile in floor_tiles
+        )
+        self.tile_images[0] = self.floor_tile_images[0]
 
         wall = self.IML.GetUnbreakableTile()
         if wall is None:
@@ -125,9 +139,85 @@ class TileRenderingMixin:
         self._scaled_world_surface = None
         self._scaled_world_zoom = None
 
+    def draw_flagdown_capture_zone(
+        self,
+        surface,
+        camera_x,
+        camera_y,
+        zoom=1.0,
+        owner_team=None,
+    ):
+        """현재 점령 팀 색상으로 중앙 구역을 덧그립니다."""
+        zoom_bucket = max(0.1, round(zoom * 10) / 10)
+        radius = max(1, round(FLAGDOWN_CAPTURE_RADIUS * zoom_bucket))
+        color = FLAGDOWN_TEAM_COLORS.get(owner_team, (120, 220, 255))
+        cache_key = (zoom_bucket, color)
+        if not hasattr(self, "_capture_zone_surface_cache"):
+            self._capture_zone_surface_cache = {}
+            self._capture_zone_cache_owner = owner_team
+        elif self._capture_zone_cache_owner != owner_team:
+            self._capture_zone_surface_cache.clear()
+            self._capture_zone_cache_owner = owner_team
+        zone_surface = self._capture_zone_surface_cache.get(cache_key)
+        if zone_surface is None:
+            padding = max(4, round(6 * zoom_bucket))
+            diameter = radius * 2 + padding * 2
+            zone_surface = pygame.Surface(
+                (diameter, diameter),
+                pygame.SRCALPHA,
+            )
+            center = diameter // 2
+            pygame.draw.circle(
+                zone_surface,
+                (*color, 52),
+                (center, center),
+                radius,
+            )
+            pygame.draw.circle(
+                zone_surface,
+                (*color, 100),
+                (center, center),
+                radius,
+                max(5, round(9 * zoom_bucket)),
+            )
+            pygame.draw.circle(
+                zone_surface,
+                (*color, 240),
+                (center, center),
+                radius,
+                max(2, round(3 * zoom_bucket)),
+            )
+            self._capture_zone_surface_cache[cache_key] = zone_surface
+
+        center_x = round(
+            (self.map_width * self.tile_size / 2 - camera_x) * zoom
+        )
+        center_y = round(
+            (self.map_height * self.tile_size / 2 - camera_y) * zoom
+        )
+        surface.blit(
+            zone_surface,
+            zone_surface.get_rect(center=(center_x, center_y)),
+        )
+
     def _draw_world_tile(self, tile_x, tile_y, tile):
+        tile_image = self.tile_images[tile.tile_type]
+        floor_images = getattr(self, "floor_tile_images", ())
+        if tile.tile_type == 0 and floor_images:
+            position = (tile_x, tile_y)
+            variant_by_position = getattr(
+                self, "_floor_variant_by_position", None
+            )
+            if variant_by_position is None:
+                variant_by_position = {}
+                self._floor_variant_by_position = variant_by_position
+            variant_index = variant_by_position.get(position)
+            if variant_index is None:
+                variant_index = self._rng.randrange(len(floor_images))
+                variant_by_position[position] = variant_index
+            tile_image = floor_images[variant_index]
         self.world_surface.blit(
-            self.tile_images[tile.tile_type],
+            tile_image,
             (tile_x * self.tile_size, tile_y * self.tile_size),
         )
         if tile.tile_type == 1 and getattr(self, "game_mode", None) == "flagdown":

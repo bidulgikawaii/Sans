@@ -29,7 +29,11 @@ class LobbyTests(unittest.TestCase):
 
         self.assertEqual(len(options), 3)
         self.assertEqual(len({option["id"] for option in options}), 3)
-        self.assertEqual(len({self.lobby.map_options[GAME_MODE_FLAGDOWN][index]["seed"] for index in range(3)}), 3)
+        self.assertEqual(len({option["seed"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]}), 3)
+        self.assertEqual(
+            [option["size"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]],
+            ["small", "small", "large"],
+        )
         self.assertIn(initial_status["host_id"], {"alpha", "bravo"})
         self.assertFalse(self.lobby.vote_map("alpha", []))
         self.assertFalse(self.lobby.vote_map(guest_id, "map_3"))
@@ -40,6 +44,10 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(status["world_seed"], self.lobby.map_options[GAME_MODE_FLAGDOWN][2]["seed"])
         self.assertEqual(status["map_options"][2]["votes"], 0)
         self.assertEqual(status["map_vote"], None)
+        self.assertEqual(status["map_size"], "large")
+        self.assertEqual(status["map_dimensions"], (160, 120))
+        self.assertTrue(self.lobby.set_team("alpha", 0))
+        self.assertEqual(self.lobby.team_spawn_tile("alpha"), (156, 13))
 
     def test_deathmatch_picks_random_map_without_votes(self):
         with patch("Lobby.random.SystemRandom") as system_random:

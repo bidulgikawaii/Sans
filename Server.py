@@ -27,8 +27,6 @@ from Config import (
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
     FLAGDOWN_MAP_HEIGHT_TILES,
-    FLAGDOWN_MAP_WIDTH_TILES,
-    FLAGDOWN_SPAWN_TILES,
     FLAGDOWN_RESPAWN_MS,
     MINE_ARM_DELAY_MS,
     MINE_BLAST_RADIUS,
@@ -55,6 +53,8 @@ from Config import (
     SERVER_PORT,
     SERVER_SEED,
     STEALTH_DURATION_MS,
+    VISION_DURATION_MS,
+    VISION_SKILL_RADIUS,
     HEADSHOT_DAMAGE_MULTIPLIER,
     MAP_HEIGHT_TILES,
     MAP_WIDTH_TILES,
@@ -304,6 +304,36 @@ def match_terrain(mode):
     return events["terrain"]
 
 
+def mark_hawk_eye_target(snapshot, target_id, terrain, now):
+    target = snapshot.get(target_id)
+    if target is None:
+        return
+    target["hawk_eye_targeted"] = False
+    if target.get("hp", 0) <= 0 or target.get("stealth", False):
+        return
+
+    hunters = [
+        (str(player_id), player)
+        for player_id, player in snapshot.items()
+        if player.get("hp", 0) > 0
+        and player.get("hawk_vision_until", 0.0) > now
+    ]
+    target_x = target["posX"] + 36
+    target_y = target["posY"] + 36
+    for hunter_id, hunter in hunters:
+        if hunter_id == str(target_id):
+            continue
+        if terrain.is_point_visible_from(
+            hunter["posX"] + 36,
+            hunter["posY"] + 36,
+            target_x,
+            target_y,
+            VISION_SKILL_RADIUS,
+        ):
+            target["hawk_eye_targeted"] = True
+            break
+
+
 def update_position(pid, mode, packet, now):
     player = players[pid]
     if not lobby.started[mode] or mode in completed_match_winner_ids:
@@ -338,7 +368,13 @@ def update_position(pid, mode, packet, now):
         reversed_input, holes, skills_allowed=settings["skills"],
     )
     if mode == GAME_MODE_FLAGDOWN and intersects_enemy_flagdown_base(
-        lobby.team_for(pid), x, y, 72, 72
+        lobby.team_for(pid),
+        x,
+        y,
+        72,
+        72,
+        32,
+        *mode_map_dimensions(mode),
     ):
         player["position_rejected"] = True
         return
@@ -608,6 +644,7 @@ def handle_client(conn, player_id):
         "magazine_ammo": WEAPONS[DEFAULT_WEAPON_ID].magazine_size,
         "reserve_ammo": WEAPONS[DEFAULT_WEAPON_ID].reserve_ammo,
         "stealth": False,
+        "hawk_vision_until": 0.0,
         "in_bush": False,
         "last_bush_leaf_token": 0,
         "last_bush_leaf_at": 0.0,
@@ -660,6 +697,7 @@ def handle_client(conn, player_id):
 
             if client_data.get("type") == "spectator_snapshot":
                 with player_lock:
+                    snapshot_now = time.monotonic()
                     mode = lobby.mode_for(player_id)
                     if mode is None:
                         snapshot = lobby.status(player_id)
@@ -669,7 +707,7 @@ def handle_client(conn, player_id):
                         if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
                             if events.get("flagdown_series") is None:
                                 events["flagdown_series"] = new_flagdown_series(
-                                    lobby.started_at[mode] or time.monotonic(),
+                                    snapshot_now,
                                     lobby.match_player_ids[mode],
                                 )
                             flagdown_series = events["flagdown_series"]
@@ -774,6 +812,12 @@ def handle_client(conn, player_id):
                             for visible_id in visible_ids
                             if visible_id in players
                         })
+                        mark_hawk_eye_target(
+                            snapshot,
+                            player_id,
+                            match_terrain(mode),
+                            snapshot_now,
+                        )
                         pending_bullets = [
                             bullet for bullet in events["bullet_events"]
                             if bullet["event_id"] > last_sent_bullet_event_ids[mode]
@@ -1009,6 +1053,7 @@ def handle_client(conn, player_id):
                                 "magazine_ammo": WEAPONS[DEFAULT_WEAPON_ID].magazine_size,
                                 "reserve_ammo": WEAPONS[DEFAULT_WEAPON_ID].reserve_ammo,
                                 "stealth": False,
+                                "hawk_vision_until": 0.0,
                                 "in_bush": False,
                                 "last_bush_leaf_token": 0,
                                 "last_bush_leaf_at": 0.0,
@@ -1199,7 +1244,7 @@ def handle_client(conn, player_id):
                 if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
                     if events.get("flagdown_series") is None:
                         events["flagdown_series"] = new_flagdown_series(
-                            lobby.started_at[mode] or time.monotonic(),
+                            time.monotonic(),
                             lobby.match_player_ids[mode],
                         )
                     flagdown_series = events["flagdown_series"]
@@ -1289,6 +1334,7 @@ def handle_client(conn, player_id):
                                     SUPPLY_DROP_RADIUS * 2,
                                     32,
                                     map_width,
+                                    map_height,
                                 )
                                 for team_id in (0, 1)
                             ):
@@ -1520,6 +1566,20 @@ def handle_client(conn, player_id):
             verified_kill_count = events["kill_scores"].get(player_id, 0)
             players[player_id]["kill_count"] = min(reported_kill_count, verified_kill_count)
             players[player_id]["in_bush"] = bool(client_data.get("in_bush", False))
+            hawk_vision_remaining_ms = max(
+                0,
+                min(
+                    VISION_DURATION_MS,
+                    parse_network_int(
+                        client_data.get("hawk_vision_remaining_ms", 0),
+                        0,
+                        "hawk_vision_remaining_ms",
+                    ),
+                ),
+            )
+            players[player_id]["hawk_vision_until"] = (
+                now_monotonic + hawk_vision_remaining_ms / 1000
+            )
             if players[player_id]["in_bush"]:
                 leaf_requests = client_data.get("bush_leaf_requests", [])
                 if isinstance(leaf_requests, list):
@@ -1916,6 +1976,8 @@ def handle_client(conn, player_id):
                                 attacker.get("posY", 0),
                                 72,
                                 72,
+                                32,
+                                *mode_map_dimensions(mode),
                             )
                             or intersects_flagdown_base(
                                 lobby.team_for(target_id),
@@ -1923,6 +1985,8 @@ def handle_client(conn, player_id):
                                 target.get("posY", 0),
                                 72,
                                 72,
+                                32,
+                                *mode_map_dimensions(mode),
                             )
                         ):
                             continue
@@ -2012,6 +2076,8 @@ def handle_client(conn, player_id):
                             linked_target.get("posY"),
                             72,
                             72,
+                            32,
+                            *mode_map_dimensions(mode),
                         )
                     )
                     if (
@@ -2108,6 +2174,8 @@ def handle_client(conn, player_id):
                     target.get("posY"),
                     72,
                     72,
+                    32,
+                    *mode_map_dimensions(mode),
                 ):
                     continue
                 attacker_id = hit_event.get("attacker_id", player_id)
@@ -2130,6 +2198,8 @@ def handle_client(conn, player_id):
                             attacker.get("posY", 0),
                             72,
                             72,
+                            32,
+                            *mode_map_dimensions(mode),
                         )
                     )
                     target_in_safe_base = intersects_flagdown_base(
@@ -2138,6 +2208,8 @@ def handle_client(conn, player_id):
                         target.get("posY", 0),
                         72,
                         72,
+                        32,
+                        *mode_map_dimensions(mode),
                     )
                     if attacker_in_safe_base or target_in_safe_base:
                         continue
@@ -2752,6 +2824,12 @@ def handle_client(conn, player_id):
                     events["armed_bombs"].clear()
                     events["reverse"] = ReverseRound()
                 snapshot = copy.deepcopy(active_players)
+                mark_hawk_eye_target(
+                    snapshot,
+                    player_id,
+                    match_terrain(mode),
+                    now_monotonic,
+                )
                 events["reverse"].write_snapshot(snapshot, player_id, now_monotonic)
                 if player_id in snapshot:
                     snapshot[player_id]["control"] = admin_access.snapshot(

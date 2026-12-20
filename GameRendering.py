@@ -193,6 +193,29 @@ def held_weapon_display_size(weapon_id, zoom):
     return zoom * world_size
 
 
+def rotate_then_scale(surface, target_size, angle):
+    target_width, target_height = target_size
+    radians = math.radians(angle)
+    output_size = (
+        max(
+            1,
+            int(
+                abs(target_width * math.cos(radians))
+                + abs(target_height * math.sin(radians))
+            ),
+        ),
+        max(
+            1,
+            int(
+                abs(target_height * math.cos(radians))
+                + abs(target_width * math.sin(radians))
+            ),
+        ),
+    )
+    rotated = pygame.transform.rotate(surface, angle)
+    return pygame.transform.scale(rotated, output_size)
+
+
 def smooth_player_position(position_cache, player_id, target_x, target_y, factor=0.35):
     """Ease remote render coordinates toward each received server position."""
     key = str(player_id)

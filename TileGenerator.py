@@ -381,38 +381,43 @@ class TileGenerator(TileRenderingMixin):
                     is_walkable=tile_type != 1,
                 )
 
-        def line(tile_type, x, y, length, step_x=1):
-            for offset in range(length):
-                place(tile_type, x + offset * step_x, y)
+        def rectangle(tile_type, x, y, width, height):
+            for tile_y in range(y, y + height):
+                for tile_x in range(x, x + width):
+                    place(tile_type, tile_x, tile_y)
 
-        def l_bush(x, y, step_x=1, step_y=1, arm_length=5):
-            for offset in range(arm_length):
-                place(4, x + offset * step_x, y)
-            for offset in range(1, arm_length):
-                place(4, x, y + offset * step_y)
+        def pond(x, y, width=9, height=6):
+            rectangle(6, x, y, width, height)
 
-        def pond(center_tile_x, center_tile_y, radius=3):
-            for offset_y in range(-radius, radius + 1):
-                for offset_x in range(-radius, radius + 1):
-                    if offset_x * offset_x + offset_y * offset_y <= radius * radius:
-                        place(6, center_tile_x + offset_x, center_tile_y + offset_y)
+        # Build one upper/right approach and mirror it across both map axes.
+        # This keeps the red/blue routes and cover symmetric for either team.
+        features = (
+            ("pond", center_x + 46, center_y - 35, 9, 6),
+            ("bush", center_x + 39, center_y - 35, 3, 14),
+            ("wall", center_x + 32, center_y + 25, 4, 12),
+            ("bush", center_x + 50, center_y + 20, 12, 3),
+        )
+        for kind, x, y, width, height in features:
+            for reflect_x, reflect_y in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
+                mirrored_x = center_x + reflect_x * (x - center_x)
+                mirrored_y = center_y + reflect_y * (y - center_y)
+                left = mirrored_x if reflect_x > 0 else mirrored_x - width + 1
+                top = mirrored_y if reflect_y > 0 else mirrored_y - height + 1
+                if kind == "pond":
+                    pond(left, top, width, height)
+                else:
+                    rectangle({"wall": 1, "bush": 4}[kind], left, top, width, height)
 
-        top_y = center_y - 30
-        bottom_y = center_y + 30
-        line(1, center_x + 48, top_y, 5)
-        l_bush(center_x + 45, top_y - 1, step_x=-1, step_y=1)
-        pond(center_x - 52, top_y)
-        line(4, center_x - 44, top_y, 5)
-
-        pond(center_x + 52, bottom_y)
-        line(4, center_x + 44, bottom_y, 5)
-        line(1, center_x - 50, bottom_y, 5)
-        l_bush(center_x - 43, bottom_y - 2, step_x=1, step_y=1)
-
-        pond(center_x - 5, center_y + 2)
-        l_bush(center_x + 3, center_y - 4)
-        line(1, center_x - 1, center_y - 7, 2)
-        line(4, center_x - 2, center_y + 8, 5)
+        # Rectangular cover and brush are arranged at the four sides of the
+        # enlarged central capture zone, with open lanes through the middle.
+        rectangle(1, center_x - 18, center_y - 17, 3, 8)
+        rectangle(1, center_x + 16, center_y - 17, 3, 8)
+        rectangle(1, center_x - 18, center_y + 10, 3, 8)
+        rectangle(1, center_x + 16, center_y + 10, 3, 8)
+        rectangle(4, center_x - 13, center_y - 18, 8, 3)
+        rectangle(4, center_x + 6, center_y - 18, 8, 3)
+        rectangle(4, center_x - 13, center_y + 15, 8, 3)
+        rectangle(4, center_x + 6, center_y + 15, 8, 3)
 
     def _place_bushes(self):
         """집과 외곽 벽을 피해 여러 클러스터로 은신용 덤불을 배치합니다."""

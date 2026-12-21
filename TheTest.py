@@ -6899,11 +6899,24 @@ def GameFrame(practice_mode: bool = False):
             display, (221, 177, 101), rope_start, rope_end,
             max(2, round(3 * camera_zoom)),
         )
-        pygame.draw.circle(
-            display, (255, 190, 85), rope_end,
-            max(3, round(GRAB_COLLISION_RADIUS * camera_zoom)),
-        )
-    grab_hook.draw(display, CameraPosX, CameraPosY, camera_zoom)
+        mana_drain_frames = getattr(IML, "ManaDrain", None)
+        if mana_drain_frames:
+            frame = mana_drain_frames[(now // 55) % len(mana_drain_frames)]
+            frame_size = max(20, round(52 * camera_zoom))
+            if frame.get_size() != (frame_size, frame_size):
+                frame = pygame.transform.smoothscale(
+                    frame, (frame_size, frame_size)
+                )
+            display.blit(frame, frame.get_rect(center=rope_end))
+        else:
+            pygame.draw.circle(
+                display, (255, 190, 85), rope_end,
+                max(3, round(GRAB_COLLISION_RADIUS * camera_zoom)),
+            )
+    grab_hook.draw(
+        display, CameraPosX, CameraPosY, camera_zoom,
+        getattr(IML, "ManaDrain", None), now,
+    )
     for beam in active_plasma_beams:
         start = world_to_screen(beam["x1"], beam["y1"], CameraPosX, CameraPosY, camera_zoom)
         end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)

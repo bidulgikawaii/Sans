@@ -103,6 +103,9 @@ class Imageload:
         self.ManaLance = self._load_animation(
             "mana-lance_", (256, 136), directory="mana-lance-frames"
         )
+        self.ManaDrain = self._load_animation(
+            "mana-drain_", (88, 88), directory="mana-drain-frames"
+        )
         self.IonCannon = self._load_animation(
             "ion-cannon_", directory="ion-cannon-frames"
         )
@@ -220,7 +223,7 @@ class Imageload:
         )
         self.WaterTile = self._load_scaled_image("water.png", (64, 64))
         self.UnbreakableTile = self._load_scaled_image(
-            "UnbreakAbleTile.png", (64, 64)
+            "UnbreakAble.png", (64, 64)
         )
 
     @staticmethod

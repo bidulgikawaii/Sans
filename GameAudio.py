@@ -11,6 +11,7 @@ _scheduled_effect_sounds = []
 SPATIAL_SOUND_RADII = (360, 520, 720)
 SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
 BAT_SOUND_VOLUME_SCALE = 0.6
+BLACKHOLE_SOUND_VOLUME_SCALE = 1.5
 
 WEAPON_SOUND_FILES = {
     "sword_swing": "Sword swing.mp3",
@@ -192,7 +193,8 @@ def play_spatial_weapon_sound(sounds, sound_id, distance):
     return play_effect_sound(
         sounds.get(sound_id),
         filename,
-        spatial_sound_volume_scale(distance),
+        spatial_sound_volume_scale(distance)
+        * (BLACKHOLE_SOUND_VOLUME_SCALE if sound_id == "blackhole_spawn" else 1.0),
     )
 
 

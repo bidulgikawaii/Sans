@@ -208,7 +208,7 @@ class GrabHook:
 
         return None
 
-    def draw(self, surface, camera_x=0, camera_y=0, zoom=1.0):
+    def draw(self, surface, camera_x=0, camera_y=0, zoom=1.0, effect_frames=None, now_ms=None):
         if not self.is_active or self.owner is None:
             return
         start_x, start_y = self._owner_center(self.owner)
@@ -239,8 +239,16 @@ class GrabHook:
             pygame.draw.circle(
                 surface, (255, 222, 155), point, max(1, round(2 * zoom))
             )
-        projectile_radius = max(3, round(GRAB_COLLISION_RADIUS * zoom))
-        pygame.draw.circle(surface, (65, 50, 36), end, projectile_radius)
-        pygame.draw.circle(
-            surface, (255, 190, 85), end, max(2, round(projectile_radius * 0.65))
-        )
+        if effect_frames:
+            frame_ms = 55
+            frame = effect_frames[(int(now_ms or 0) // frame_ms) % len(effect_frames)]
+            size = max(20, round(52 * zoom))
+            if frame.get_size() != (size, size):
+                frame = pygame.transform.smoothscale(frame, (size, size))
+            surface.blit(frame, frame.get_rect(center=end))
+        else:
+            projectile_radius = max(3, round(GRAB_COLLISION_RADIUS * zoom))
+            pygame.draw.circle(surface, (65, 50, 36), end, projectile_radius)
+            pygame.draw.circle(
+                surface, (255, 190, 85), end, max(2, round(projectile_radius * 0.65))
+            )

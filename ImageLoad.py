@@ -104,7 +104,7 @@ class Imageload:
             "mana-lance_", (256, 136), directory="mana-lance-frames"
         )
         self.ManaDrain = self._load_animation(
-            "mana-drain_", (88, 88), directory="mana-drain-frames"
+            "mana-drain_", (256, 88), directory="mana-drain-frames"
         )
         self.IonCannon = self._load_animation(
             "ion-cannon_", directory="ion-cannon-frames"

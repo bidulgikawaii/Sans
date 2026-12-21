@@ -42,6 +42,29 @@ def segment_rect_entry(start, end, rect):
     return minimum
 
 
+def draw_mana_drain_beam(surface, start, end, frames, now_ms, zoom=1.0):
+    """Draw the animated mana-drain beam from the owner to the hook head."""
+    if not frames:
+        return False
+    start_x, start_y = start
+    end_x, end_y = end
+    delta_x = end_x - start_x
+    delta_y = end_y - start_y
+    length = math.hypot(delta_x, delta_y)
+    if length <= 1:
+        return False
+
+    frame = frames[(int(now_ms or 0) // 55) % len(frames)]
+    beam_height = max(12, round(36 * zoom))
+    beam = pygame.transform.smoothscale(
+        frame, (max(1, round(length)), beam_height)
+    )
+    beam = pygame.transform.rotate(beam, -math.degrees(math.atan2(delta_y, delta_x)))
+    center = (round((start_x + end_x) / 2), round((start_y + end_y) / 2))
+    surface.blit(beam, beam.get_rect(center=center))
+    return True
+
+
 class GrabHook:
     """Time-based hook projectile, target pull, and return animation."""
 
@@ -224,29 +247,24 @@ class GrabHook:
             round((end_x - camera_x) * zoom),
             round((end_y - camera_y) * zoom),
         )
-        line_width = max(2, round(5 * zoom))
-        pygame.draw.line(surface, (45, 37, 32), start, end, line_width + 3)
-        pygame.draw.line(surface, (221, 177, 101), start, end, line_width)
-
-        distance = math.dist(start, end)
-        link_count = min(60, int(distance // max(12, 16 * zoom)))
-        for index in range(1, link_count):
-            ratio = index / link_count
-            point = (
-                round(start[0] + (end[0] - start[0]) * ratio),
-                round(start[1] + (end[1] - start[1]) * ratio),
-            )
-            pygame.draw.circle(
-                surface, (255, 222, 155), point, max(1, round(2 * zoom))
-            )
-        if effect_frames:
-            frame_ms = 55
-            frame = effect_frames[(int(now_ms or 0) // frame_ms) % len(effect_frames)]
-            size = max(20, round(52 * zoom))
-            if frame.get_size() != (size, size):
-                frame = pygame.transform.smoothscale(frame, (size, size))
-            surface.blit(frame, frame.get_rect(center=end))
-        else:
+        mana_beam_drawn = draw_mana_drain_beam(
+            surface, start, end, effect_frames, now_ms, zoom
+        )
+        if not mana_beam_drawn:
+            line_width = max(2, round(5 * zoom))
+            pygame.draw.line(surface, (45, 37, 32), start, end, line_width + 3)
+            pygame.draw.line(surface, (221, 177, 101), start, end, line_width)
+            distance = math.dist(start, end)
+            link_count = min(60, int(distance // max(12, 16 * zoom)))
+            for index in range(1, link_count):
+                ratio = index / link_count
+                point = (
+                    round(start[0] + (end[0] - start[0]) * ratio),
+                    round(start[1] + (end[1] - start[1]) * ratio),
+                )
+                pygame.draw.circle(
+                    surface, (255, 222, 155), point, max(1, round(2 * zoom))
+                )
             projectile_radius = max(3, round(GRAB_COLLISION_RADIUS * zoom))
             pygame.draw.circle(surface, (65, 50, 36), end, projectile_radius)
             pygame.draw.circle(

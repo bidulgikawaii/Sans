@@ -13,7 +13,7 @@ from AdminPanel import AdminPanel
 from SpawnTiles import fixed_spawn_tiles
 from PlayerClass import Player, black_hole_pull
 from ReverseMovement import ReverseRound
-from HookMechanics import GrabHook
+from HookMechanics import GrabHook, draw_mana_drain_beam
 from Tool_Cordinate import *
 from SkillAndSlot import *
 from Weapon import (
@@ -5862,6 +5862,7 @@ def GameFrame(practice_mode: bool = False):
     )
     try:
         server_raw = None
+        own_snapshot = {}
         if not is_practice_mode:
             admin_panel.exchange(network.client)
             network.client.sendall(protocol.dumps(send_data))
@@ -6817,24 +6818,19 @@ def GameFrame(practice_mode: bool = False):
         rope_end = tuple(round(value) for value in world_to_screen(
             projectile_x, projectile_y, CameraPosX, CameraPosY, camera_zoom
         ))
-        pygame.draw.line(
-            display, (45, 37, 32), rope_start, rope_end,
-            max(3, round(7 * camera_zoom)),
-        )
-        pygame.draw.line(
-            display, (221, 177, 101), rope_start, rope_end,
-            max(2, round(3 * camera_zoom)),
-        )
         mana_drain_frames = getattr(IML, "ManaDrain", None)
-        if mana_drain_frames:
-            frame = mana_drain_frames[(now // 55) % len(mana_drain_frames)]
-            frame_size = max(20, round(52 * camera_zoom))
-            if frame.get_size() != (frame_size, frame_size):
-                frame = pygame.transform.smoothscale(
-                    frame, (frame_size, frame_size)
-                )
-            display.blit(frame, frame.get_rect(center=rope_end))
-        else:
+        mana_beam_drawn = draw_mana_drain_beam(
+            display, rope_start, rope_end, mana_drain_frames, now, camera_zoom
+        )
+        if not mana_beam_drawn:
+            pygame.draw.line(
+                display, (45, 37, 32), rope_start, rope_end,
+                max(3, round(7 * camera_zoom)),
+            )
+            pygame.draw.line(
+                display, (221, 177, 101), rope_start, rope_end,
+                max(2, round(3 * camera_zoom)),
+            )
             pygame.draw.circle(
                 display, (255, 190, 85), rope_end,
                 max(3, round(GRAB_COLLISION_RADIUS * camera_zoom)),

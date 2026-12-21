@@ -56,7 +56,7 @@ class MainScreenRenderer:
         self.titles = titles
         self.font = font
         self.screen_width, self.screen_height = screen_size
-        self.background = titles.get("BackG")
+        self.background = titles.get("TeamMutant", titles.get("BackG"))
         self._background_scaled = (
             pygame.transform.smoothscale(self.background, screen_size)
             if self.background is not None else None
@@ -77,9 +77,11 @@ class MainScreenRenderer:
 
     def draw_main(self, weapon_name=None, weapon_image=None):
         self._draw_background(image=True)
-        title, title_rect = self._center_rect("TitleText", 210)
-        profile, profile_rect = self._center_rect("MainProfile", 700)
-        self.surface.blit(title, title_rect)
+        if "TeamMutant" not in self.titles:
+            title, title_rect = self._center_rect("TitleText", 210)
+            self.surface.blit(title, title_rect)
+        menu_y = self.screen_height - 120
+        profile, profile_rect = self._center_rect("MainProfile", menu_y)
         self.surface.blit(profile, profile_rect)
         if weapon_name:
             weapon_text = self.font.render(
@@ -94,7 +96,7 @@ class MainScreenRenderer:
                 weapon_text = pygame.transform.smoothscale(
                     weapon_text, (max_width, scaled_height)
                 )
-            self.surface.blit(weapon_text, weapon_text.get_rect(midleft=(20, 820)))
+            self.surface.blit(weapon_text, weapon_text.get_rect(center=(310, self.screen_height - 30)))
         if weapon_image is not None:
             cache_key = id(weapon_image)
             preview = self._weapon_previews.get(cache_key)
@@ -119,7 +121,7 @@ class MainScreenRenderer:
                     fitted_image.get_rect(center=preview.get_rect().center),
                 )
                 self._weapon_previews[cache_key] = preview
-            preview_rect = preview.get_rect(center=(270, 680))
+            preview_rect = preview.get_rect(center=(310, menu_y))
             pygame.draw.rect(self.surface, (20, 28, 46), preview_rect.inflate(34, 24), border_radius=10)
             pygame.draw.rect(self.surface, (255, 220, 120), preview_rect.inflate(34, 24), 2, border_radius=10)
             self.surface.blit(preview, preview_rect)
@@ -139,7 +141,7 @@ class MainScreenRenderer:
             pygame.draw.rect(self.surface, (255, 220, 120), settings_rect, 2, border_radius=8)
             settings_text = self.font.render("설정", True, (255, 235, 160))
             self.surface.blit(settings_text, settings_text.get_rect(center=settings_rect.center))
-        name_button = pygame.Rect(self.screen_width - 300, 35, 250, 64)
+        name_button = pygame.Rect(self.screen_width - 670, self.screen_height - 132, 250, 64)
         pygame.draw.rect(self.surface, (20, 30, 48), name_button, border_radius=8)
         pygame.draw.rect(self.surface, (255, 220, 120), name_button, 2, border_radius=8)
         name_text = self.font.render("이름 바꾸기", True, (255, 235, 160))

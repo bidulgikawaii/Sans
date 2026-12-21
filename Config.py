@@ -323,7 +323,7 @@ VISION_OVERLAY_ALPHA = 170
 PLAYER_BASE_VISION_RADIUS = 220
 PLAYER_BASE_VISION_ALPHA = 145
 MAIN_SCREEN_IMAGE_SIZES = {
-	"MainProfile": (650, 182),
+	"MainProfile": (520, 146),
 	"TitleText": (760, 381),
 	"GameStart": (360, 116),
 	"Practice": (360, 116),

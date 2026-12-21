@@ -47,7 +47,7 @@ WEAPONS = {
     "rifle": WeaponConfig(
         "라이플", damage=20, magazine_size=24, reserve_ammo=200, fire_interval=0.16,
         automatic=True,
-        reload_time=2.1, bullet_size=4, bullet_speed=23.0, recoil=1.6,
+        reload_time=2.1, bullet_size=4, bullet_speed=15.0, recoil=1.6,
         bullet_lifetime=1.3, vision_radius=WEAPON_VISION_RADIUS, vision_fov=75, vision_width=180,
     ),
     "shotgun": WeaponConfig(
@@ -62,13 +62,13 @@ WEAPONS = {
         bullet_lifetime=2.0, vision_shape="cone", vision_radius=WEAPON_VISION_RADIUS, vision_fov=180.0, vision_width=420.0,
     ),
     "smg": WeaponConfig(
-        "기관단총", damage=3, magazine_size=45, reserve_ammo=250, fire_interval=0.08,
+        "기관단총", damage=5.5, magazine_size=45, reserve_ammo=250, fire_interval=0.08,
         automatic=True,
-        reload_time=1.8, bullet_size=4, bullet_speed=17.0, recoil=1.2,
+        reload_time=1.8, bullet_size=4, bullet_speed=35.0, recoil=1.2,
         bullet_lifetime=1.0, vision_radius=WEAPON_VISION_RADIUS, vision_fov=130, vision_width=260,
     ),
     "knife": WeaponConfig(
-        "칼", damage=20, magazine_size=0, reserve_ammo=0, fire_interval=0.5,
+        "칼", damage=25, magazine_size=0, reserve_ammo=0, fire_interval=0.5,
         reload_time=0.0, projectile=False, recoil=0.0, bullet_lifetime=0.2,
         vision_radius=WEAPON_VISION_RADIUS, vision_fov=180, vision_width=420,
     ),

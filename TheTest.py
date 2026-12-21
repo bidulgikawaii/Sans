@@ -726,6 +726,7 @@ flagdown_round_used_skills = set()
 flagdown_auto_excluded_skills = set()
 flagdown_pick_ready = False
 flagdown_pick_view_started_at = None
+flagdown_pick_drag = None
 flagdown_result_view_started_at = None
 flagdown_pick_card_hover = {}
 flagdown_pick_card_backgrounds = {}
@@ -2197,6 +2198,7 @@ def _clear_flagdown_round_visuals():
 
 
 def FlagdownPickView():
+    global flagdown_pick_drag
     global running, system_message
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
@@ -2206,6 +2208,7 @@ def FlagdownPickView():
     is_transitioning_out = False
     transition_out_elapsed = 0
     if flagdown_pick_view_started_at is None:
+        flagdown_pick_drag = None
         flagdown_pick_view_started_at = pygame.time.get_ticks()
         flagdown_pick_card_hover.clear()
         flagdown_pick_scroll_y = 0
@@ -2277,6 +2280,8 @@ def FlagdownPickView():
     display.fill((10, 17, 26))
     pygame.draw.rect(display, (24, 37, 49), (0, 0, ScreenX, 126))
     is_revealing = flagdown_phase == "reveal"
+    if is_revealing or is_transitioning_out:
+        flagdown_pick_drag = None
     round_wins = own_snapshot.get("flagdown_round_wins", {})
     if not isinstance(round_wins, dict):
         round_wins = {}
@@ -2424,15 +2429,18 @@ def FlagdownPickView():
                 pygame.Rect(scrollbar_rect.x, thumb_y, scrollbar_rect.width, thumb_height),
                 border_radius=3,
             )
+    dragging = flagdown_pick_drag and math.dist(mouse_pos, flagdown_pick_drag[1]) >= 5
     for slot in quick_slots:
         slot.update(pygame.mouse.get_pos())
         slot.draw(display)
-    if not is_revealing:
+        if dragging and slot.is_hovering:
+            pygame.draw.rect(display, (255, 225, 105), slot.rect.inflate(8, 8), 3, border_radius=8)
+    if not is_revealing and not dragging:
         draw_skill_tooltip(
             display,
             pygame.mouse.get_pos(),
             hovered_skill,
-            ("Q / E / T로 선택",),
+            ("슬롯으로 드래그 또는 Q / E / T로 선택",),
         )
 
     if not is_revealing:
@@ -2486,15 +2494,40 @@ def FlagdownPickView():
         ready_text = KillFeedFont.render(ready_label, True, (255, 255, 255))
         display.blit(ready_text, ready_text.get_rect(center=ready_rect.center))
         pick_hint = KillFeedFont.render(
-            f"카드를 고른 뒤 Q / E / T 슬롯에 배치하세요. 준비 {ready_count}/{player_count}",
+            f"카드를 슬롯으로 드래그하거나 클릭 후 Q / E / T를 누르세요. 준비 {ready_count}/{player_count}",
             True,
             (220, 225, 230),
         )
         display.blit(pick_hint, pick_hint.get_rect(center=(ScreenX // 2, ScreenY - 365)))
+        if remaining_ms == 0:
+            flagdown_pick_drag = None
+        elif dragging:
+            name = flagdown_pick_drag[0]
+            preview = pygame.Rect(0, 0, 52, 52)
+            preview.center = mouse_pos
+            pygame.draw.rect(display, (15, 25, 37), preview, border_radius=8)
+            pygame.draw.rect(display, SKILL_BOOK[name].color, preview, 2, border_radius=8)
+            icon = IML.GetSkillIcon(name)
+            image = (pygame.transform.smoothscale(icon, (44, 44)) if icon
+                     else get_small_font().render(name[:2], True, SKILL_BOOK[name].color))
+            display.blit(image, image.get_rect(center=mouse_pos))
 
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        elif event.type == pygame.WINDOWFOCUSLOST:
+            flagdown_pick_drag = None
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if flagdown_pick_drag is None:
+                continue
+            name, origin = flagdown_pick_drag
+            flagdown_pick_drag = None
+            if math.dist(event.pos, origin) < 5 or name not in selectable_skills:
+                continue
+            target = next((s for s in quick_slots if s.rect.collidepoint(event.pos)), None)
+            if target and assign_skill_to_quick_slot(target, name):
+                flagdown_pick_ready = False
+            clear_selected_skill()
         elif event.type == pygame.MOUSEWHEEL and not is_revealing and not is_transitioning_out:
             viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
             selectable_count = len([
@@ -2510,6 +2543,7 @@ def FlagdownPickView():
             )
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
+                flagdown_pick_drag = None
                 request_game_exit()
             elif is_revealing or is_transitioning_out:
                 continue
@@ -2524,6 +2558,7 @@ def FlagdownPickView():
                 }
                 slot_name = slot_names.get(event.key)
                 if slot_name:
+                    flagdown_pick_drag = None
                     skill_name, assigned = bind_selected_skill(slot_name)
                     if assigned:
                         flagdown_pick_ready = False
@@ -2547,7 +2582,7 @@ def FlagdownPickView():
                     (
                         skill_name
                         for skill_name, card_rect in card_rects.items()
-                        if card_rect.collidepoint(event.pos)
+                        if viewport.collidepoint(event.pos) and card_rect.collidepoint(event.pos)
                     ),
                     None,
                 )
@@ -2557,6 +2592,8 @@ def FlagdownPickView():
                         and clicked_skill not in flagdown_banned_skills
                     ):
                         set_selected_skill(clicked_skill)
+                        if remaining_ms > 0:
+                            flagdown_pick_drag = (clicked_skill, event.pos)
                         flagdown_pick_ready = False
 
     fade_elapsed = max(0, pygame.time.get_ticks() - flagdown_pick_view_started_at)
@@ -4236,6 +4273,42 @@ def _bullet_path_intersects_rect(bullet, rect):
     )
 
 
+def _first_player_hit(bullet, snapshots, local_player=None):
+    if bullet.weapon_id == "Revolver_golden" and not bullet.aim_released:
+        return None
+    start = (bullet.previous_x, bullet.previous_y)
+    end = (bullet.x, bullet.y)
+    size = bullet.rect.size
+    closest = None
+    best_distance = math.inf
+    for player_id, info in snapshots.items():
+        if str(player_id) == str(bullet.owner_id) or is_hidden_player(info):
+            continue
+        if player_id == network.player_id:
+            if local_player is None:
+                continue
+            boxes = local_player.head_hitbox, local_player.body_hitbox
+        else:
+            boxes = Player.hitboxes_for_position(
+                info["posX"], info["posY"], IML.Player.get_width(), IML.Player.get_height()
+            )
+        for part, box in zip(("head", "body"), boxes):
+            path = box.inflate(*size).clipline(start, end)
+            if path:
+                distance = math.dist(start, path[0])
+            elif box.colliderect(bullet.rect):
+                distance = math.dist(start, end)
+            else:
+                continue
+            if distance < best_distance:
+                best_distance = distance
+                closest = player_id, part
+        if (closest is None and bullet.weapon_id == "Revolver_golden"
+                and str(bullet.aim_target_id) == str(player_id)):
+            closest = player_id, "body"
+    return closest
+
+
 def _plasma_beam_render_width(beam, zoom):
     start = world_to_screen(
         beam["x1"], beam["y1"], CameraPosX, CameraPosY, zoom
@@ -5862,7 +5935,7 @@ def GameFrame(practice_mode: bool = False):
     )
     try:
         server_raw = None
-        own_snapshot = {}
+        own_snapshot = None
         if not is_practice_mode:
             admin_panel.exchange(network.client)
             network.client.sendall(protocol.dumps(send_data))
@@ -7074,101 +7147,53 @@ def GameFrame(practice_mode: bool = False):
                     break
             if not bullet.is_active:
                 continue
-            for p_id, p_info in frame_server_players.items():
-                if str(p_id) == str(network.player_id) or is_hidden_player(p_info):
-                    continue
-                head, body = Player.hitboxes_for_position(
-                    p_info["posX"], p_info["posY"], IML.Player.get_width(), IML.Player.get_height()
-                )
-                bullet_rect = bullet.rect
-                golden_bullet_hits_head = (
-                    bullet.weapon_id == "Revolver_golden"
-                    and golden_bullet_path_intersects_rect(
-                        bullet.previous_x,
-                        bullet.previous_y,
+            player_hit = _first_player_hit(bullet, frame_server_players)
+            if player_hit:
+                p_id, hit_part = player_hit
+                pending_hit_events.append({
+                    "target_id": p_id,
+                    "attacker_id": bullet.owner_id,
+                    "damage": 0 if bullet.weapon_id == "spirit_trial" else bullet.damage,
+                    "hit_part": hit_part,
+                    "stun_ms": bullet.stun_ms,
+                    "weapon_id": bullet.weapon_id,
+                    "client_bullet_token": getattr(
+                        bullet, "client_bullet_token", None
+                    ),
+                    "impact_x": bullet.x,
+                    "impact_y": bullet.y,
+                })
+                _deactivate_bullet(bullet, now)
+                if bullet.weapon_id == "Revolver_golden":
+                    _golden_revolver_impact(
                         bullet.x,
                         bullet.y,
-                        bullet_rect.width,
-                        bullet_rect.height,
-                        head,
+                        GOLDEN_SEQUENCE_DURATION_MS
+                        - (now - bullet.golden_sequence_started_at),
                     )
-                )
-                golden_bullet_hits_body = (
-                    bullet.weapon_id == "Revolver_golden"
-                    and golden_bullet_path_intersects_rect(
-                        bullet.previous_x,
-                        bullet.previous_y,
-                        bullet.x,
-                        bullet.y,
-                        bullet_rect.width,
-                        bullet_rect.height,
-                        body,
+                else:
+                    impact_color = (
+                        (100, 225, 255)
+                        if bullet.stun_ms or bullet.weapon_id == "spirit_trial"
+                        else (255, 70, 70)
                     )
-                )
-                golden_target_lock = (
-                    bullet.weapon_id == "Revolver_golden"
-                    and str(getattr(bullet, "aim_target_id", "")) == str(p_id)
-                    and bullet.aim_released
-                )
-                if (
-                    head.colliderect(bullet_rect)
-                    or _bullet_path_intersects_rect(bullet, head)
-                    or golden_bullet_hits_head
-                    or body.colliderect(bullet_rect)
-                    or _bullet_path_intersects_rect(bullet, body)
-                    or golden_bullet_hits_body
-                    or golden_target_lock
-                ):
-                    hit_part = (
-                        "head"
-                        if head.colliderect(bullet_rect) or golden_bullet_hits_head
-                        else "body"
+                    particles.emit(
+                        bullet.x, bullet.y, impact_color,
+                        count=24 if bullet.weapon_id == "spirit_trial" else 12,
+                        speed=95 if bullet.weapon_id == "spirit_trial" else 65,
+                        lifetime=500 if bullet.weapon_id == "spirit_trial" else 350,
+                        size=5 if bullet.weapon_id == "spirit_trial" else 4,
                     )
-                    pending_hit_events.append({
-                        "target_id": p_id,
-                        "attacker_id": bullet.owner_id,
-                        "damage": 0 if bullet.weapon_id == "spirit_trial" else bullet.damage,
-                        "hit_part": hit_part,
-                        "stun_ms": bullet.stun_ms,
-                        "weapon_id": bullet.weapon_id,
-                        "client_bullet_token": getattr(
-                            bullet, "client_bullet_token", None
-                        ),
-                        "impact_x": bullet.x,
-                        "impact_y": bullet.y,
-                    })
-                    _deactivate_bullet(bullet, now)
-                    if bullet.weapon_id == "Revolver_golden":
-                        _golden_revolver_impact(
-                            bullet.x,
-                            bullet.y,
-                            GOLDEN_SEQUENCE_DURATION_MS
-                            - (now - bullet.golden_sequence_started_at),
-                        )
-                    else:
-                        impact_color = (
-                            (100, 225, 255)
-                            if bullet.stun_ms or bullet.weapon_id == "spirit_trial"
-                            else (255, 70, 70)
-                        )
-                        particles.emit(
-                            bullet.x, bullet.y, impact_color,
-                            count=24 if bullet.weapon_id == "spirit_trial" else 12,
-                            speed=95 if bullet.weapon_id == "spirit_trial" else 65,
-                            lifetime=500 if bullet.weapon_id == "spirit_trial" else 350,
-                            size=5 if bullet.weapon_id == "spirit_trial" else 4,
-                        )
-                    if bullet.weapon_id == "spirit_trial":
-                        particles.ring(
-                            bullet.x, bullet.y, (150, 240, 255),
-                            count=24, radius=44, lifetime=550, size=4,
-                        )
-                    elif bullet.stun_ms:
-                        particles.ring(
-                            bullet.x, bullet.y, (160, 240, 255),
-                            count=20, radius=38, lifetime=650, size=4,
-                        )
-                    break
+                if bullet.weapon_id == "spirit_trial":
+                    particles.ring(
+                        bullet.x, bullet.y, (150, 240, 255),
+                        count=24, radius=44, lifetime=550, size=4,
+                    )
+                elif bullet.stun_ms:
+                    particles.ring(
+                        bullet.x, bullet.y, (160, 240, 255),
+                        count=20, radius=38, lifetime=650, size=4,
+                    )
             if bullet.is_active and (is_practice_mode or debug_mode) and training_dummy is not None:
                 previous_hp = training_dummy.Hp
                 if bullet.weapon_id == "spirit_trial":
@@ -7529,19 +7554,12 @@ def GameFrame(practice_mode: bool = False):
                     _deactivate_bullet(bullet, now)
                     break
         if bullet.is_active:
-            if (
-                my_player.head_hitbox.colliderect(bullet.rect)
-                or _bullet_path_intersects_rect(bullet, my_player.head_hitbox)
-            ):
-                hit_part = "head"
-            elif (
-                my_player.body_hitbox.colliderect(bullet.rect)
-                or _bullet_path_intersects_rect(bullet, my_player.body_hitbox)
-            ):
-                hit_part = "body"
-            else:
-                hit_part = None
-            if hit_part:
+            player_hit = _first_player_hit(bullet, frame_server_players, my_player)
+            if player_hit:
+                p_id, hit_part = player_hit
+                if p_id != network.player_id:
+                    _deactivate_bullet(bullet, now)
+                    continue
                 pending_hit_events.append({
                     "target_id": network.player_id,
                     "attacker_id": bullet.owner_id,

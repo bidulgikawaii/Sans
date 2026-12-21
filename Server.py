@@ -460,6 +460,17 @@ def admit_bombs(events, pid, packet, now):
     return detonations
 
 
+def claim_bullet_hit(bullet):
+    # Both the shooter token and the receiver event ID reference this record.
+    if bullet is None:
+        return True
+    with player_lock:
+        if bullet.get("hit"):
+            return False
+        bullet["hit"] = True
+        return True
+
+
 def attack_damage(weapon_id, bullet, skill, self_hit):
     """클라이언트가 보낸 피해량과 배율은 사용하지 않는다."""
     if skill == "지뢰":
@@ -2007,6 +2018,8 @@ def handle_client(conn, player_id):
                         ) > 100
                     ):
                         continue
+                    if not claim_bullet_hit(bullet):
+                        continue
                     events["consumed_spirit_shots"].add(spirit_shot_key)
                     owner_clones = [
                         clone for clone in events["linked_clones"]
@@ -2040,6 +2053,8 @@ def handle_client(conn, player_id):
                         None,
                     )
                     if clone is None:
+                        continue
+                    if not claim_bullet_hit(bullet):
                         continue
                     hit_identity = (
                         source_bullet_event_id
@@ -2229,6 +2244,8 @@ def handle_client(conn, player_id):
                         and players.get(attacker_id, {}).get("melee_attack_until", 0.0) > now_monotonic
                     )
                 ):
+                    continue
+                if hit_weapon_id != "spirit_trial" and not claim_bullet_hit(bullet):
                     continue
                 scythe_explosion = False
                 existing_mark = events["scythe_marks"].get(target_id)

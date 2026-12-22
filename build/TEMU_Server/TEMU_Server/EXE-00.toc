@@ -65,7 +65,7 @@
  [],
  False,
  False,
- 1797940323,
+ 1797941118,
  [('run.exe',
    'C:\\Users\\USER\\AppData\\Local\\Programs\\Python\\Python314\\Lib\\site-packages\\PyInstaller\\bootloader\\Windows-64bit-intel\\run.exe',
    'EXECUTABLE')],

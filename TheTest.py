@@ -118,6 +118,10 @@ from FlagdownBases import (
     intersects_enemy_flagdown_base,
 )
 from FlagdownRewards import flagdown_supply_x_bounds
+from FlagdownSkillBanStore import (
+    load_flagdown_skill_bans,
+    save_flagdown_skill_bans,
+)
 from GoldenRevolverEffects import (
     AIM_APPROACH_DISTANCE,
     GOLDEN_BULLET_FIRE_INTERVAL_MS,
@@ -697,6 +701,7 @@ processed_mine_blast_ids = set()
 last_processed_flagdown_reward_id = 0
 flagdown_round_number = 1
 flagdown_phase = "active"
+flagdown_series_id = None
 flagdown_banned_skills = set()
 flagdown_round_used_skills = set()
 flagdown_pick_ready = False
@@ -1233,7 +1238,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global vision_shape_override, vision_shape_index, inventory_open
     global healing_item_count, mouse_fire_hold, last_healing_item_used_at
     global last_processed_flagdown_reward_id
-    global flagdown_round_number, flagdown_phase, flagdown_banned_skills
+    global flagdown_round_number, flagdown_phase, flagdown_series_id, flagdown_banned_skills
     global third_weapon_id
     global flagdown_round_used_skills, flagdown_pick_scroll_y
     global flagdown_pick_ready, flagdown_continue_requested
@@ -1302,6 +1307,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     last_processed_flagdown_reward_id = 0
     flagdown_round_number = 1
     flagdown_phase = "active"
+    flagdown_series_id = None
     flagdown_banned_skills.clear()
     flagdown_round_used_skills.clear()
     flagdown_pick_ready = False
@@ -2074,29 +2080,70 @@ def _request_flagdown_series_snapshot(request_fields):
 
 def _sync_flagdown_skill_bans(snapshot):
     """서버에서 받은 밴 스킬을 로컬 인벤토리와 슬롯에 적용합니다."""
-    global flagdown_round_number, flagdown_phase
+    global flagdown_round_number, flagdown_phase, flagdown_series_id
     global flagdown_banned_skills, flagdown_round_used_skills
     global server_players
     # 새 묶음 응답을 우선 사용하고, 구형 응답에서는 기존 필드를 읽습니다.
     selection_snapshot = snapshot.get("flagdown_skill_selection", {})
     if not isinstance(selection_snapshot, dict):
         selection_snapshot = {}
+    # 시리즈가 달라지면 이전 경기의 밴 저장값을 적용하지 않습니다.
+    snapshot_series_id = snapshot.get(
+        "flagdown_series_id",
+        selection_snapshot.get("series_id"),
+    )
+    valid_series_id = (
+        snapshot_series_id
+        if isinstance(snapshot_series_id, str) and snapshot_series_id
+        else None
+    )
+    same_series = valid_series_id is not None and valid_series_id == flagdown_series_id
+    if valid_series_id is not None and not same_series:
+        flagdown_series_id = valid_series_id
+        flagdown_banned_skills.clear()
+        flagdown_round_used_skills.clear()
     # 라운드 번호와 진행 단계를 서버의 권위 있는 값으로 맞춥니다.
     flagdown_round_number = max(1, int(snapshot.get("flagdown_round_number", 1)))
     flagdown_phase = snapshot.get("flagdown_phase", "active")
-    # 밴 목록과 이번 라운드 사용 목록을 각각 서버 응답으로 교체합니다.
-    for key, target in (
-        ("flagdown_banned_skills", flagdown_banned_skills),
-        ("flagdown_round_used_skills", flagdown_round_used_skills),
-    ):
-        snapshot_key = (
-            "excluded_skills" if key == "flagdown_banned_skills" else key
+    # 서버 밴 목록과 현재 라운드 선택 기록을 각각 유효한 스킬만으로 정리합니다.
+    server_bans = selection_snapshot.get(
+        "excluded_skills",
+        snapshot.get("flagdown_banned_skills", []),
+    )
+    reported_used = snapshot.get("flagdown_round_used_skills", [])
+    if isinstance(reported_used, list):
+        flagdown_round_used_skills.clear()
+        flagdown_round_used_skills.update(
+            skill for skill in reported_used if skill in FLAGDOWN_SKILL_NAMES
         )
-        skills = selection_snapshot.get(snapshot_key, snapshot.get(key, []))
-        if isinstance(skills, list):
-            target.clear()
-            # 등록된 스킬만 클라이언트 상태에 반영합니다.
-            target.update(skill for skill in skills if skill in FLAGDOWN_SKILL_NAMES)
+    if valid_series_id is not None:
+        # 같은 시리즈 파일, 현재 메모리, 서버 목록을 합쳐 어느 쪽에서도 밴이 풀리지 않게 합니다.
+        if same_series:
+            local_bans = set(flagdown_banned_skills)
+        else:
+            local_bans = load_flagdown_skill_bans(
+                valid_series_id,
+                str(network.player_id),
+            )
+        if isinstance(server_bans, list):
+            local_bans.update(
+                skill for skill in server_bans if skill in FLAGDOWN_SKILL_NAMES
+            )
+        bans_changed = local_bans != flagdown_banned_skills
+        flagdown_banned_skills.clear()
+        flagdown_banned_skills.update(local_bans)
+        if not same_series or bans_changed:  # 새 시리즈이거나 밴 목록이 달라졌을 때만 파일을 씁니다.
+            save_flagdown_skill_bans(
+                valid_series_id,
+                str(network.player_id),
+                flagdown_banned_skills,
+            )
+    elif isinstance(server_bans, list):
+        # 시리즈 ID가 없는 구형 서버에서는 서버 목록만 사용합니다.
+        flagdown_banned_skills.clear()
+        flagdown_banned_skills.update(
+            skill for skill in server_bans if skill in FLAGDOWN_SKILL_NAMES
+        )
     # 밴된 스킬은 보유 인벤토리와 빠른 슬롯, 현재 선택에서 제거합니다.
     for skill_name in flagdown_banned_skills:
         remove_skill_from_inventory(skill_name)
@@ -2111,6 +2158,7 @@ def _build_flagdown_skill_selection_payload(loadout, reset_skill_values=False):
     """로컬 선택값, 제외 스킬, 초기화 요청을 서버 전달 구조로 저장합니다."""
     saved_loadout = dict(loadout)  # 현재 슬롯 선택을 요청 중 변경되지 않도록 복사합니다.
     return {  # 서버와 동기화할 선택 상태 묶음을 반환합니다.
+        "series_id": flagdown_series_id,  # 다른 시리즈의 로컬 밴 상태와 섞이지 않도록 현재 ID를 보냅니다.
         "loadout": saved_loadout,  # Q/E/T 슬롯별 로컬 선택값을 전달합니다.
         "selected_skills": sorted(set(saved_loadout.values())),  # 선택한 스킬 이름을 함께 전달합니다.
         "excluded_skills": sorted(flagdown_banned_skills),  # 클라이언트가 알고 있는 제외 목록을 전달합니다.
@@ -2209,6 +2257,10 @@ def FlagdownPickView():
         reset_skill_values=(flagdown_phase == "pick" and not loadout),
     )
     own_snapshot = _request_flagdown_series_snapshot({
+        "flagdown_skill_bans": {
+            "series_id": flagdown_series_id,
+            "skills": sorted(flagdown_banned_skills),
+        },
         "flagdown_skill_selection": selection_payload,
         "skill_loadout": loadout,
         "flagdown_pick_ready": flagdown_pick_ready,
@@ -3843,6 +3895,14 @@ def handle_key_event(event, _mouse_pos):
     global coordinate_overlay_enabled, minimap_visible
     global third_weapon_id
     global practice_weapon_selection
+    # F3은 연습 모드에서만 더미를 즉시 재소환하며 키 설정 대상에서 제외합니다.
+    if (
+        event.key == pygame.K_F3
+        and ScreenState == "PracticeView"
+        and selected_game_mode == GAME_MODE_DEBUG
+    ):
+        respawn_training_dummy()
+        return
     if event.key == get_key("toggle_minimap"):
         minimap_visible = not minimap_visible
         return
@@ -4546,6 +4606,9 @@ def fire_golden_revolver():
     if not weapon_state.can_fire():
         return
 
+    # 황금 리볼버를 발사할 때 효과음을 한 번 재생합니다.
+    play_weapon_sound(weapon_sounds, "golden_revolver_fire")
+
     center_x, center_y = get_player_world_center(
         my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height()
     )
@@ -4911,7 +4974,9 @@ def fire_plasma_cannon():
         edge_distances.append(-muzzle_y / direction_y)
     if edge_distances:
         beam_range = min(beam_range, max(0, min(edge_distances)))
-    end_x, end_y = _ray_endpoint(muzzle_x, muzzle_y, angle, beam_range)
+    # 레이저는 벽에 막히지 않고 조준 방향의 맵 경계까지 뻗습니다.
+    end_x = muzzle_x + direction_x * beam_range
+    end_y = muzzle_y + direction_y * beam_range
     fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,
@@ -5950,16 +6015,22 @@ def GameFrame(practice_mode: bool = False):
             "shield_active": shield_hp > 0,
         }
         if flagdown:
-            send_data["owned_skills"] = [name for name in FLAGDOWN_SKILL_NAMES if name in owned_skills]
-            local_flagdown_loadout = {
-                slot.key_name: slot.assigned_skill for slot in quick_slots
-                if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
+            # 진행 중에는 로컬 파일과 서버의 시리즈별 밴 목록만 동기화합니다.
+            send_data["flagdown_skill_bans"] = {
+                "series_id": flagdown_series_id,
+                "skills": sorted(flagdown_banned_skills),
             }
-            send_data["skill_loadout"] = local_flagdown_loadout
-            send_data["flagdown_skill_selection"] = _build_flagdown_skill_selection_payload(
-                local_flagdown_loadout,
-                reset_skill_values=flagdown_phase == "pick" and not local_flagdown_loadout,
-            )
+            if flagdown_phase == "pick":
+                # 로드아웃 전체는 실제 스킬 선택 단계에서만 서버에 제출합니다.
+                local_flagdown_loadout = {
+                    slot.key_name: slot.assigned_skill for slot in quick_slots
+                    if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
+                }
+                send_data["skill_loadout"] = local_flagdown_loadout
+                send_data["flagdown_skill_selection"] = _build_flagdown_skill_selection_payload(
+                    local_flagdown_loadout,
+                    reset_skill_values=not local_flagdown_loadout,
+                )
             send_data["flagdown_skill_reward_ack"] = last_processed_flagdown_reward_id
 
         # 서버는 생략된 이벤트 목록을 빈 목록으로 처리합니다. 와드 등 지속 상태는 매번 보냅니다.
@@ -6608,34 +6679,9 @@ def GameFrame(practice_mode: bool = False):
                 )
                 match_elapsed_ms = int(own_snapshot.get("match_elapsed_ms", match_elapsed_ms))
                 if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode:
-                    # 서버가 확정한 라운드 번호, 단계, 밴 목록을 클라이언트 상태에 반영합니다.
+                    # 서버 밴 목록을 로컬 파일에 저장하고 인벤토리와 슬롯에도 적용합니다.
                     previous_round_number = flagdown_round_number
-                    flagdown_round_number = max(
-                        1,
-                        int(own_snapshot.get("flagdown_round_number", 1)),
-                    )
-                    flagdown_phase = own_snapshot.get("flagdown_phase", "active")
-                    reported_bans = own_snapshot.get("flagdown_banned_skills", [])
-                    if isinstance(reported_bans, list):
-                        # 서버 목록으로 기존 밴 상태를 교체하고 등록된 스킬만 유지합니다.
-                        flagdown_banned_skills.clear()
-                        flagdown_banned_skills.update(
-                            skill for skill in reported_bans
-                            if skill in FLAGDOWN_SKILL_NAMES
-                        )
-                    reported_used_skills = own_snapshot.get(
-                        "flagdown_round_used_skills", []
-                    )
-                    if isinstance(reported_used_skills, list):
-                        # 이번 라운드 사용 스킬 목록도 서버 응답으로 동기화합니다.
-                        flagdown_round_used_skills.clear()
-                        flagdown_round_used_skills.update(
-                            skill for skill in reported_used_skills
-                            if skill in FLAGDOWN_SKILL_NAMES
-                        )
-                    # 밴된 스킬이 인벤토리에 다시 나타나지 않도록 제거합니다.
-                    for banned_skill in flagdown_banned_skills:
-                        remove_skill_from_inventory(banned_skill)
+                    _sync_flagdown_skill_bans(own_snapshot)
                     if flagdown_round_number != previous_round_number:
                         # 새 라운드 시작 시 이전 라운드의 전투 상태를 초기화합니다.
                         third_weapon_id = None

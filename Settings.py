@@ -46,7 +46,7 @@ DEFAULT_KEY_BINDINGS = {
 RESERVED_KEYS = {
     pygame.K_UNKNOWN, pygame.K_ESCAPE,
     pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4,
-    pygame.K_F1, pygame.K_F8, pygame.K_F9, pygame.K_F10,
+    pygame.K_F1, pygame.K_F3, pygame.K_F8, pygame.K_F9, pygame.K_F10,
 }
 
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
@@ -93,7 +93,7 @@ def load_settings():
     if isinstance(saved_bindings, dict):
         for action in DEFAULT_KEY_BINDINGS:
             key = saved_bindings.get(action)
-            if isinstance(key, int) and key >= 0:
+            if isinstance(key, int) and key >= 0 and key != pygame.K_F3:
                 key_bindings[action] = key
         if "vision" not in saved_bindings and key_bindings["skill_inventory"] == pygame.K_b:
             key_bindings["skill_inventory"] = pygame.K_TAB

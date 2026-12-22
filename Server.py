@@ -113,6 +113,7 @@ from FlagdownSkillSelection import (
     expire_flagdown_pick,
     flagdown_pick_reveal_remaining_ms,
     flagdown_skill_selection_snapshot,
+    merge_flagdown_local_skill_bans,
 )
 from MineAuthority import (
     advance_mines,
@@ -813,6 +814,7 @@ def _round_snapshot(series, now, player_count, spectator):
         if series["phase"] == "active" else 0
     )
     data = {
+        "flagdown_series_id": series.get("series_id"),
         "flagdown_round_number": series["round_number"],
         "flagdown_phase": series["phase"],
         "flagdown_pick_reveal_remaining_ms": flagdown_pick_reveal_remaining_ms(series, now),
@@ -1136,6 +1138,12 @@ def handle_client(conn, player_id):
                                     lobby.match_player_ids[mode],
                                 )
                             flagdown_series = events["flagdown_series"]
+                            # 같은 시리즈에서 클라이언트가 저장한 밴 목록을 서버 상태에 합칩니다.
+                            merge_flagdown_local_skill_bans(
+                                flagdown_series,
+                                player_id,
+                                client_data.get("flagdown_skill_bans"),
+                            )
                             active_ids = (
                                 set(lobby.match_player_ids[mode])
                                 & lobby.active_player_ids(mode)
@@ -2054,27 +2062,33 @@ def handle_client(conn, player_id):
                 mode == GAME_MODE_FLAGDOWN
                 and lobby.started[mode]
                 and flagdown_series is not None
-                and flagdown_series.get("phase") == "pick"
             ):
-                selection_payload = client_data.get("flagdown_skill_selection")
-                if isinstance(selection_payload, dict):
-                    # 게임 프레임 경로에서도 같은 검증·초기화 함수를 사용합니다.
-                    apply_flagdown_skill_selection(
-                        flagdown_series,
-                        player_id,
-                        selection_payload,
-                    )
-                else:
-                    raw_loadout = client_data.get("skill_loadout", {})
-                    if isinstance(raw_loadout, dict):
-                        flagdown_series["skill_loadouts"][player_id] = (
-                            accept_flagdown_skill_loadout(
-                                raw_loadout,
-                                flagdown_series["banned_skills"].get(
-                                    player_id, set()
-                                ),
-                            )
+                # 게임 프레임에서는 로컬 파일의 시리즈별 밴 목록만 별도로 동기화합니다.
+                merge_flagdown_local_skill_bans(
+                    flagdown_series,
+                    player_id,
+                    client_data.get("flagdown_skill_bans"),
+                )
+                if flagdown_series.get("phase") == "pick":
+                    selection_payload = client_data.get("flagdown_skill_selection")
+                    if isinstance(selection_payload, dict):
+                        # 선택 화면에서는 슬롯 로드아웃을 서버에서 다시 검증해 적용합니다.
+                        apply_flagdown_skill_selection(
+                            flagdown_series,
+                            player_id,
+                            selection_payload,
                         )
+                    else:
+                        raw_loadout = client_data.get("skill_loadout", {})
+                        if isinstance(raw_loadout, dict):
+                            flagdown_series["skill_loadouts"][player_id] = (
+                                accept_flagdown_skill_loadout(
+                                    raw_loadout,
+                                    flagdown_series["banned_skills"].get(
+                                        player_id, set()
+                                    ),
+                                )
+                            )
             zone_elapsed_ms = (
                 lobby_state.get("elapsed_ms", 0)
                 if lobby.zone_enabled_for(player_id)

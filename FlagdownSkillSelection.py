@@ -56,10 +56,29 @@ def accept_flagdown_skill_loadout(raw_loadout, banned_skills):
     return accepted  # 서버에서 검증한 로드아웃을 반환합니다.
 
 
+def merge_flagdown_local_skill_bans(series, player_id, local_ban_payload):
+    """현재 시리즈와 일치하는 클라이언트 밴 목록을 서버 밴 목록에 합칩니다."""
+    if not isinstance(local_ban_payload, dict):  # 밴 상태 묶음이 딕셔너리인지 확인합니다.
+        return series.setdefault("banned_skills", {}).get(player_id, set())  # 서버가 이미 보유한 목록은 유지합니다.
+    current_series_id = series.get("series_id")  # 서버가 관리하는 현재 시리즈 ID를 가져옵니다.
+    if not isinstance(current_series_id, str) or not current_series_id:  # 서버 시리즈 ID가 유효한지 확인합니다.
+        return series.setdefault("banned_skills", {}).get(player_id, set())  # 식별할 수 없는 시리즈에는 로컬 밴을 적용하지 않습니다.
+    if local_ban_payload.get("series_id") != current_series_id:  # 다른 경기의 저장값인지 확인합니다.
+        return series.setdefault("banned_skills", {}).get(player_id, set())  # 시리즈가 다르면 오래된 목록을 무시합니다.
+    skills = local_ban_payload.get("skills", local_ban_payload.get("excluded_skills", []))  # 전송된 밴 스킬 목록을 읽습니다.
+    if not isinstance(skills, list):  # 목록 형식인지 검사합니다.
+        return series.setdefault("banned_skills", {}).get(player_id, set())  # 형식이 잘못되면 기존 서버 상태를 유지합니다.
+    banned_by_player = series.setdefault("banned_skills", {})  # 서버의 플레이어별 밴 저장소를 가져옵니다.
+    banned = banned_by_player.setdefault(player_id, set())  # 이 플레이어의 기존 밴 목록을 가져옵니다.
+    banned.update(skill for skill in skills if skill in FLAGDOWN_SKILL_NAMES)  # 등록된 스킬만 서버 밴 목록에 추가합니다.
+    return banned  # 갱신한 서버 밴 목록을 반환합니다.
+
+
 def apply_flagdown_skill_selection(series, player_id, selection_payload):
     """클라이언트 선택 묶음을 검증하고 서버 로드아웃에 적용합니다."""
     if not isinstance(selection_payload, dict):  # 선택 묶음이 올바른 딕셔너리인지 확인합니다.
         return {}  # 잘못된 요청은 빈 결과로 거절합니다.
+    merge_flagdown_local_skill_bans(series, player_id, selection_payload)  # 로컬에 저장된 이전 라운드 밴을 먼저 서버에 동기화합니다.
     loadouts = series.setdefault("skill_loadouts", {})  # 서버의 플레이어별 로드아웃 저장소를 가져옵니다.
     if selection_payload.get("reset_skill_values") is True:  # 클라이언트가 슬롯 초기화를 요청했는지 확인합니다.
         loadouts[player_id] = {}  # 이전 선택값을 서버 로드아웃에서 먼저 초기화합니다.
@@ -76,6 +95,7 @@ def flagdown_skill_selection_snapshot(series, player_id):
     loadout = dict(series.get("skill_loadouts", {}).get(player_id, {}))  # 현재 슬롯별 선택을 복사합니다.
     banned = set(series.get("banned_skills", {}).get(player_id, set()))  # 이 플레이어의 서버 밴 목록을 복사합니다.
     return {  # 클라이언트가 한 번에 적용할 선택 상태를 반환합니다.
+        "series_id": series.get("series_id"),  # 로컬 저장값을 경기별로 분리할 시리즈 ID를 전달합니다.
         "loadout": loadout,  # 검증된 Q/E/T 슬롯별 스킬을 전달합니다.
         "selected_skills": sorted(set(loadout.values())),  # 현재 선택된 스킬 이름을 전달합니다.
         "excluded_skills": sorted(banned),  # 서버가 제외한 스킬 이름을 전달합니다.

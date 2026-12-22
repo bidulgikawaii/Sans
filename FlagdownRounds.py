@@ -1,6 +1,7 @@
 ﻿"""Server-side round and set progression for flagdown matches."""
 
 import math
+import uuid
 from Config import (
     FLAGDOWN_MAX_ROUNDS,
     FLAGDOWN_ROUND_DURATION_MS,
@@ -19,6 +20,7 @@ from FlagdownSkillSelection import (
 
 def new_flagdown_series(started_at, player_ids=()):
     return {
+        "series_id": uuid.uuid4().hex,
         "round_number": 1,
         "phase": "pick",
         "round_started_at": None,

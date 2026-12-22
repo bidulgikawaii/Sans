@@ -11,7 +11,7 @@ _scheduled_effect_sounds = []
 SPATIAL_SOUND_RADII = (360, 520, 720)
 SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
 BAT_SOUND_VOLUME_SCALE = 0.6
-BLACKHOLE_SOUND_VOLUME_SCALE = 1.5
+BLACKHOLE_SOUND_VOLUME_SCALE = 3.0
 MUSIC_VOLUME_SCALE = 0.45
 BACKGROUND_MUSIC = {
     "title": "title.mp3",
@@ -25,6 +25,7 @@ WEAPON_SOUND_FILES = {
     "sword_swing": "Sword swing.mp3",
     "laser_shoot": "plazma shoot.mp3",
     "blackhole_spawn": "BlackholeV2.mp3",
+    "golden_revolver_fire": "Gold_revolver.m4a",
     "rifle_fire": "라이플 사운드.mp3",
     "rifle_reload": "라이플 장전 사운드.mp3",
     "shotgun_fire": "샷건 발사 사운드.mp3",
@@ -44,6 +45,7 @@ WEAPON_FIRE_SOUND_SEQUENCES = {
     "rifle": ("rifle_fire", None),
     "shotgun": ("shotgun_fire", "shotgun_interval"),
     "sniper": ("sniper_fire", "sniper_interval"),
+    "Revolver_golden": ("golden_revolver_fire", None),
 }
 WEAPON_RELOAD_SOUND_IDS = {
     "pistol": "pistol_reload",

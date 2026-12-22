@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import pygame
@@ -225,6 +226,43 @@ class GameRenderingTests(unittest.TestCase):
         surface.fill((0, 0, 0, 0))
         GameRendering.draw_health_bar(*args, display_value=60, flash=False)
         self.assertEqual(surface.get_at((11, 13)), pygame.Color("red"))
+
+
+class PlasmaBeamRenderingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = Path(__file__).resolve().parents[1] / "Image" / "ion-cannon-frames"
+        cls.frames = [pygame.image.load(str(path)) for path in sorted(folder.glob("ion-cannon_*.png"))]
+
+    def test_plasma_art_reaches_all_four_edges_after_camera_moves(self):
+        surface = pygame.Surface((320, 240), pygame.SRCALPHA)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            start = pygame.Vector2(3072 - dx * 2976, 3072 - dy * 2976)
+            end = pygame.Vector2(3072 + dx * 3072, 3072 + dy * 3072)
+            beam = dict(x1=start.x, y1=start.y, x2=end.x, y2=end.y,
+                        started_at=0, fires_at=500, until=3500)
+            for zoom in (1.0, 0.75):
+                with self.subTest(direction=(dx, dy), zoom=zoom):
+                    for point in (start, (start + end) / 2, end):
+                        surface.fill((0, 0, 0, 0))
+                        camera = point - pygame.Vector2(160, 120) / zoom
+                        GameRendering.draw_plasma_beam(
+                            surface, beam, self.frames, 1500, *camera, zoom
+                        )
+                        # Sample the sprite outside the thin line used during fade-out.
+                        pixel = (160 - 4 * dx + 10 * dy, 120 - 4 * dy + 10 * dx)
+                        self.assertGreater(surface.get_at(pixel).a, 200)
+                    self.assertEqual(surface.get_at((160 + 4 * dx, 120 + 4 * dy)).a, 0)
+
+    def test_plasma_endpoint_stays_lit_only_during_the_damage_window(self):
+        beam = dict(x1=64, y1=64, x2=5120, y2=5120,
+                    started_at=0, fires_at=500, until=3500)
+        surface = pygame.Surface((128, 128), pygame.SRCALPHA)
+        for now, lit in ((499, False), (500, True), (3499, True), (3500, False)):
+            with self.subTest(now=now):
+                surface.fill((0, 0, 0, 0))
+                GameRendering.draw_plasma_beam(surface, beam, self.frames, now, 4992, 4992, 1)
+                self.assertEqual(surface.get_at((127, 127)).a > 200, lit)
 
 
 if __name__ == "__main__":

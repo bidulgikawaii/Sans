@@ -4,6 +4,7 @@ import pygame
 from FontAssets import get_game_font
 from Config import (
     FLAGDOWN_RESULT_DURATION_MS,
+    PLASMA_BEAM_HITBOX_PADDING, PLASMA_CHARGE_FRAMES,
     REVERSE_DURATION_MS, REVERSE_PROJECTILE_RADIUS,
     TELEPORT_COOLDOWN_MS,
     SPIRIT_TRIAL_CLONE_BLINK_START_MS,
@@ -11,6 +12,7 @@ from Config import (
     WARD_DISPLAY_RADIUS,
 )
 from GameAudio import SPATIAL_SOUND_RADII
+from Tool_Cordinate import world_to_screen
 
 
 _scaled_images = {}
@@ -214,6 +216,97 @@ def rotate_then_scale(surface, target_size, angle):
     )
     rotated = pygame.transform.rotate(surface, angle)
     return pygame.transform.scale(rotated, output_size)
+
+
+# ion-cannon 원본(610×350)에서 충전 구체와 밝은 빔 끝의 중심입니다.
+_PLASMA_SOURCE_X = 130
+_PLASMA_TIP_X = 470
+_PLASMA_CORE_HEIGHT = 24  # 발사 중 불투명한 빔의 기준 두께
+_PLASMA_SCALE = 2 * PLASMA_BEAM_HITBOX_PADDING / _PLASMA_CORE_HEIGHT
+
+
+def _stretch_plasma_frame(frame, span):
+    """구체와 끝 부분을 보존하고 그 사이의 직선 구간만 늘립니다."""
+    body_start, body_end = 190, 420
+    width = _PLASMA_SOURCE_X + span
+    height = frame.get_height()
+    body_width = width - body_start - (_PLASMA_TIP_X - body_end)
+    if body_width <= 0:
+        return frame.subsurface((0, 0, width, height))
+
+    strip = pygame.Surface((width, height), pygame.SRCALPHA, frame)
+    strip.blit(frame, (0, 0), (0, 0, body_start, height))
+    pygame.transform.scale(
+        frame.subsurface((body_start, 0, body_end - body_start, height)),
+        (body_width, height),
+        strip.subsurface((body_start, 0, body_width, height)),
+    )
+    strip.blit(
+        frame, (body_start + body_width, 0),
+        (body_end, 0, _PLASMA_TIP_X - body_end, height),
+    )
+    return strip
+
+
+def _plasma_frame_index(beam, frame_count, now):
+    charge_count = min(frame_count, PLASMA_CHARGE_FRAMES)
+    if now < beam["fires_at"]:
+        elapsed = max(0, now - beam["started_at"])
+        duration = max(1, beam["fires_at"] - beam["started_at"])
+        return min(charge_count - 1, elapsed * charge_count // duration)
+    elapsed = now - beam["fires_at"]
+    duration = max(1, beam["until"] - beam["fires_at"])
+    return min(frame_count - 1, charge_count + elapsed * (frame_count - charge_count) // duration)
+
+
+def draw_plasma_beam(surface, beam, frames, now, camera_x, camera_y, zoom):
+    """Draw the same world segment for the shooter and remote viewers."""
+    start = pygame.Vector2(world_to_screen(beam["x1"], beam["y1"], camera_x, camera_y, zoom))
+    delta = pygame.Vector2(beam["x2"] - beam["x1"], beam["y2"] - beam["y1"])
+    if not delta or now >= beam["until"]:
+        return
+    end = start + delta * zoom
+    charging = now < beam["fires_at"]
+    if not charging:
+        # 잔광만 남는 마지막 프레임에도 피해 판정이 끝날 때까지 중심선을 유지합니다.
+        pygame.draw.line(surface, (94, 186, 255), start, end, max(1, round(10 * zoom)))
+        pygame.draw.line(surface, (235, 255, 255), start, end, max(1, round(4 * zoom)))
+    if not frames:
+        return
+
+    index = _plasma_frame_index(beam, len(frames), now)
+    frame = frames[index]
+    scale = _PLASMA_SCALE * zoom
+    view = surface.get_clip()
+    padding = math.ceil(frame.get_height() * scale)
+    if not view.inflate(padding, padding).clipline(start, end):
+        return
+
+    # Project the viewport onto the beam before rotation. Round the crop outwards
+    # in blocks so camera shake can reuse the current frame even on long diagonals.
+    span = math.ceil(delta.length() / _PLASMA_SCALE)
+    direction = delta.normalize()
+    width = frame.get_width() if charging else _PLASMA_SOURCE_X + span
+    center = _PLASMA_SOURCE_X + (pygame.Vector2(view.center) - start).dot(direction) / scale
+    radius = (abs(direction.x) * view.width + abs(direction.y) * view.height) / (2 * scale)
+    left = max(0, math.floor((center - radius - 2) / 64) * 64)
+    right = min(width, math.ceil((center + radius + 2) / 64) * 64)
+    if left >= right:
+        return
+
+    key = (index, scale, left, right)
+    if beam.get("rendered_frame_key") != key:
+        strip = frame if charging else _stretch_plasma_frame(frame, span)
+        visible = strip.subsurface((left, 0, right - left, strip.get_height()))
+        size = (
+            max(1, round(visible.get_width() * scale)),
+            max(1, round(visible.get_height() * scale)),
+        )
+        beam["rendered_frame"] = rotate_then_scale(visible, size, -delta.as_polar()[1])
+        beam["rendered_frame_key"] = key
+    rendered = beam["rendered_frame"]
+    midpoint = start + direction * (((left + right) / 2 - _PLASMA_SOURCE_X) * scale)
+    surface.blit(rendered, rendered.get_rect(center=(round(midpoint.x), round(midpoint.y))))
 
 
 def smooth_player_position(position_cache, player_id, target_x, target_y, factor=0.35):

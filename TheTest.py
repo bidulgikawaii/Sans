@@ -65,6 +65,7 @@ from GameRendering import (
     HealthBarAnimation,
     draw_local_aim_ray,
     draw_player_hitboxes,
+    draw_plasma_beam,
     draw_damage_numbers,
     draw_supply_drop,
     draw_quick_slot_cooldowns,
@@ -89,7 +90,6 @@ from GameRendering import (
     draw_sound_range_mesh,
     tint_player_image,
     smooth_player_position,
-    rotate_then_scale,
 )
 from GameAudio import (
     WEAPON_FIRE_SOUND_SEQUENCES,
@@ -143,11 +143,6 @@ from NetworkClient import (
     network,
     reconnect_to_server,
 )
-
-ION_CANNON_SOURCE_RATIO = 0.20
-# The final firing frame's visible beam reaches 75.9% of the canvas past its source.
-ION_CANNON_EFFECT_END_RATIO = 0.759
-
 
 admin_panel = AdminPanel()
 
@@ -4595,82 +4590,6 @@ def _first_player_hit(bullet, snapshots, local_player=None):
     return closest
 
 
-def _plasma_beam_render_width(beam, zoom):
-    start = world_to_screen(
-        beam["x1"], beam["y1"], CameraPosX, CameraPosY, zoom
-    )
-    end = world_to_screen(
-        beam["x2"], beam["y2"], CameraPosX, CameraPosY, zoom
-    )
-    ray_x, ray_y = math.cos(beam["angle"]), math.sin(beam["angle"])
-    edge_distances = []
-    if ray_x > 0:
-        edge_distances.append((ScreenX - start[0]) / ray_x)
-    elif ray_x < 0:
-        edge_distances.append(-start[0] / ray_x)
-    if ray_y > 0:
-        edge_distances.append((ScreenY - start[1]) / ray_y)
-    elif ray_y < 0:
-        edge_distances.append(-start[1] / ray_y)
-    visible_length = min(
-        math.hypot(end[0] - start[0], end[1] - start[1]),
-        max(0, min(edge_distances)) if edge_distances else 0,
-    )
-    return max(1, math.ceil(visible_length / ION_CANNON_EFFECT_END_RATIO) + 2)
-
-
-def _prepare_plasma_beam_frames(beam):
-    """Keep source frames; render only the frame currently shown."""
-    source_frames = IML.GetIonCannonFrames()
-    beam["source_frames"] = tuple(source_frames)
-    beam["rendered_frame_index"] = None
-    beam["rendered_frame"] = None
-
-
-def _plasma_beam_frame(beam, frame_index):
-    if beam.get("rendered_frame_index") == frame_index:
-        return beam["rendered_frame"]
-    source_frames = beam.get("source_frames", ())
-    if not source_frames:
-        return None
-    source_frame = source_frames[frame_index]
-    # Plasma art is a fullscreen effect; avoid the old 4x oversized temporary
-    # surfaces, which made every animation frame expensive to rotate.
-    width = max(1, beam["rendered_width"])
-    height = max(
-        1,
-        round(width * source_frame.get_height() / source_frame.get_width()),
-    )
-    source_bounds = source_frame.get_bounding_rect(min_alpha=1)
-    if not source_bounds.width or not source_bounds.height:
-        beam["rendered_frame_index"] = frame_index
-        beam["rendered_frame"] = None
-        beam["rendered_frame_offset"] = (0, 0)
-        return None
-    scaled_width = max(
-        1,
-        round(width * source_bounds.width / source_frame.get_width()),
-    )
-    scaled_height = max(
-        1,
-        round(height * source_bounds.height / source_frame.get_height()),
-    )
-    beam["rendered_frame"] = rotate_then_scale(
-        source_frame.subsurface(source_bounds),
-        (scaled_width, scaled_height),
-        -math.degrees(beam["angle"]),
-    )
-    source_center_offset = pygame.Vector2(
-        source_bounds.centerx * width / source_frame.get_width() - width / 2,
-        source_bounds.centery * height / source_frame.get_height() - height / 2,
-    )
-    beam["rendered_frame_offset"] = tuple(
-        source_center_offset.rotate(math.degrees(beam["angle"]))
-    )
-    beam["rendered_frame_index"] = frame_index
-    return beam["rendered_frame"]
-
-
 def _golden_revolver_impact(x, y, remaining_ms):
     global screen_shake
     if (
@@ -5170,8 +5089,6 @@ def fire_plasma_cannon():
         "next_damage_at": now,
         "until": fires_at + PLASMA_BEAM_DURATION_MS,
     }
-    beam["rendered_width"] = _plasma_beam_render_width(beam, camera_zoom)
-    _prepare_plasma_beam_frames(beam)
     active_plasma_beams.append(beam)
     play_weapon_sound(weapon_sounds, "laser_shoot")
     if not practice_mode_active and not debug_mode:
@@ -6416,10 +6333,6 @@ def GameFrame(practice_mode: bool = False):
                             "until": until,
                             "visual_only": True,
                         }
-                        beam["rendered_width"] = _plasma_beam_render_width(
-                            beam, camera_zoom
-                        )
-                        _prepare_plasma_beam_frames(beam)
                         active_plasma_beams.append(beam)
             if own_snapshot:
                 active_mines[:] = [
@@ -7238,50 +7151,10 @@ def GameFrame(practice_mode: bool = False):
         getattr(IML, "ManaDrain", None), now,
     )
     for beam in active_plasma_beams:
-        start = world_to_screen(beam["x1"], beam["y1"], CameraPosX, CameraPosY, camera_zoom)
-        end = world_to_screen(beam["x2"], beam["y2"], CameraPosX, CameraPosY, camera_zoom)
         screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + 3)
-        charging = now < beam["fires_at"]
-        ion_frames = beam.get("source_frames", ())
-        if ion_frames:
-            charge_frame_count = min(len(ion_frames), max(1, PLASMA_CHARGE_FRAMES - 1))
-            if charging:
-                animation_elapsed = max(0, now - beam["started_at"])
-                charge_duration = max(1, beam["fires_at"] - beam["started_at"])
-                frame_index = min(
-                    charge_frame_count - 1,
-                    animation_elapsed * charge_frame_count // charge_duration,
-                )
-            else:
-                animation_elapsed = max(0, now - beam["fires_at"])
-                effect_frame_count = len(ion_frames) - charge_frame_count
-                if effect_frame_count > 0:
-                    effect_duration = max(1, beam["until"] - beam["fires_at"])
-                    effect_frame_index = min(
-                        effect_frame_count - 1,
-                        animation_elapsed * effect_frame_count // effect_duration,
-                    )
-                    frame_index = charge_frame_count + effect_frame_index
-                else:
-                    frame_index = len(ion_frames) - 1
-            frame = _plasma_beam_frame(beam, frame_index)
-            if frame is None:
-                continue
-            source_offset = beam["rendered_width"] * (
-                0.5 - min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-            )
-            cannon_center = (
-                start[0] + math.cos(beam["angle"]) * source_offset,
-                start[1] + math.sin(beam["angle"]) * source_offset,
-            )
-            frame_offset = beam.get("rendered_frame_offset", (0, 0))
-            display.blit(
-                frame,
-                frame.get_rect(center=(
-                    round(cannon_center[0] + frame_offset[0]),
-                    round(cannon_center[1] + frame_offset[1]),
-                )),
-            )
+        draw_plasma_beam(
+            display, beam, IML.GetIonCannonFrames(), now, CameraPosX, CameraPosY, camera_zoom
+        )
     player_world_x, player_world_y = get_player_world_center(my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height())
     if hud_visible and vision_skill_until > now:
         vision_screen_x, vision_screen_y = world_to_screen(

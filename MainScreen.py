@@ -156,7 +156,11 @@ class MainScreenRenderer:
         pygame.draw.rect(self.surface, (255, 220, 120), name_button, 2, border_radius=8)
         name_text = self.font.render("이름 바꾸기", True, (255, 235, 160))
         self.surface.blit(name_text, name_text.get_rect(center=name_button.center))
-        return {"profile": profile_rect, "name": name_button, "settings": settings_rect}
+        achievements = self._settings_button(
+            "도전과제", (self.screen_width - 165, 70), 250, primary=True
+        )
+        return {"profile": profile_rect, "name": name_button, "settings": settings_rect,
+                "achievements": achievements}
 
     def _settings_button(self, label, center, width, primary=False):
         rect = pygame.Rect(0, 0, width, 60)

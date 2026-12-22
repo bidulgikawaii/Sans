@@ -37,6 +37,7 @@ from MineMechanics import (
 )
 from FontAssets import get_game_font
 from MainScreen import MainScreenRenderer, is_space_press, lobby_ready_request
+from AchievementView import AchievementView, profile_for
 from Settings import (
     MOUSE_SENSITIVITY_MAX,
     MOUSE_SENSITIVITY_MIN,
@@ -558,6 +559,7 @@ bat_animation = FrameAnimation(
 )
 comet_frames = IML.GetCometFrames()
 main_screen = MainScreenRenderer(display, IML.GetTitles(), GuiFont, (ScreenX, ScreenY))
+achievement_view = AchievementView()
 practice_view = PracticeView(display, GuiFont, ScreenX)
 set_ui_assets(IML.SkillWindow, IML.QuickSlot)
 set_image_loader(IML)  # SkillAndSlot에 이미지 로더 전달
@@ -1478,6 +1480,24 @@ def MainView():
                 ScreenState = "ModeSelectView"
             elif button_rects["settings"].collidepoint(event.pos):
                 ScreenState = "SettingsView"
+            elif button_rects["achievements"].collidepoint(event.pos):
+                achievement_view.open(player_name.strip() or default_player_name())
+                ScreenState = "AchievementView"
+
+
+def show_achievements():
+    global running, ScreenState
+    achievement_view.update(
+        network, reconnect_to_server, isinstance(network.client, OfflineClient), pygame.time.get_ticks()
+    )
+    back = achievement_view.draw(display)
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif ((event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE)
+              or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                  and back.collidepoint(event.pos))):
+            ScreenState = "MainView"
 
 
 def apply_settings_key(key):
@@ -1652,7 +1672,7 @@ def begin_lobby_join(mode):
     }
     network.last_lobby_request_at = 0
     ScreenState = "LoadingView"
-    if isinstance(network.client, OfflineClient):
+    if isinstance(network.client, OfflineClient) and not achievement_view.busy:
         _reconnect_lobby()
 
 
@@ -1764,19 +1784,33 @@ def LoadingView():
     global match_spawn_index, spawn_tiles
     global flagdown_phase, flagdown_pick_ready, flagdown_continue_requested
 
+    # A menu query may still own the socket if the user left the page immediately.
+    if achievement_view.busy:
+        main_screen.draw_loading(network.lobby_status, selected_game_mode, MAX_PLAYERS)
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                ScreenState = "ModeSelectView"
+        return
     debug_mode = selected_game_mode == GAME_MODE_DEBUG
     if debug_mode:
         owned_skills.update(SKILL_BOOK)
         refresh_skill_inventory()
     now = pygame.time.get_ticks()
+    if isinstance(network.client, OfflineClient) and not network.lobby_status.get("disconnected"):
+        _reconnect_lobby()
     if not network.lobby_status.get("disconnected") and now - network.last_lobby_request_at >= 100:
         try:
-            network.client.sendall(protocol.dumps({
+            request = {
                 "type": "lobby_join",
                 "mode": selected_game_mode,
                 "debug_enabled": debug_mode,
                 "name": player_name.strip() or default_player_name(),
-            }))
+            }
+            if network.init_data.get("achievements") and not network.lobby_status.get("accepted"):
+                request["achievement_profile"] = profile_for(request["name"])
+            network.client.sendall(protocol.dumps(request))
             response = _load_network_dict(network.client.recv(4096))
             if response.get("type") == "lobby_status":
                 network.lobby_status = response
@@ -2098,6 +2132,7 @@ def _request_flagdown_series_snapshot(request_fields):
         # 최신 참가자 스냅샷을 UI와 관리자 패널에서 함께 사용합니다.
         server_players = response
         own = _local_snapshot()
+        achievement_view.receive(own)
         admin_panel.sync(own, pygame.time.get_ticks())
         return own
     except (
@@ -5540,6 +5575,7 @@ def spectator_frame():
         pending_spectator_skill_events.clear()
 
         own_snapshot = server_players.get(network.player_id, {})
+        achievement_view.receive(own_snapshot)
         admin_panel.sync(own_snapshot, pygame.time.get_ticks())
         winner_ids = own_snapshot.get("winner_ids", [])
         if own_snapshot.get("match_draw"):
@@ -6278,6 +6314,7 @@ def GameFrame(practice_mode: bool = False):
             spectator_mode.update_snapshot(server_players, network.player_id)
             pending_bush_leaf_requests.clear()
             own_snapshot = server_players.get(network.player_id)
+            achievement_view.receive(own_snapshot)
             admin_panel.sync(own_snapshot, pygame.time.get_ticks())
             reverse_view = own_snapshot or {}
             if not admin_panel.skills:
@@ -9737,6 +9774,8 @@ while running:
     display.fill((0,0,0))
     if ScreenState == "MainView":
         MainView()
+    elif ScreenState == "AchievementView":
+        show_achievements()
     elif ScreenState == "ModeSelectView":
         ModeSelectView()
     elif ScreenState == "NameInputView":
@@ -9789,6 +9828,13 @@ while running:
         cursor_before_block = None
     if online_view:
         admin_panel.draw(display, KillFeedFont, pygame.time.get_ticks())
+    if (not local_match and not settings_overlay_open
+            and (ScreenState in ("Victory", "GameOver", "Draw", "FlagdownRoundResult", "FlagdownPickView")
+                 or (online_view and not admin_panel.blocked(pygame.time.get_ticks())))):
+        achievement_view.draw_notice(display, pygame.time.get_ticks())
+    elif ScreenState == "MainView" and scene_state_before != "MainView":
+        achievement_view.notices.clear()
+        achievement_view.toast = None
     play_scheduled_effect_sounds()
     pygame.display.update() 
     clock.tick(FPS)

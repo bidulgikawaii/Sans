@@ -10,6 +10,7 @@ import pygame
 
 from NetworkConfig import APP_DIR, read_online_profile
 from FontAssets import get_game_font
+from Achievements import valid_rows
 
 
 WINDOW_SIZE = (960, 680)
@@ -87,6 +88,13 @@ def parse_leaderboard_snapshot(raw):
                 row += (team,)
             standings.append(row)
         rows.append((mode_id, label[:16], standings))
+    # A legacy or unavailable achievement service must not hide live kills.
+    records = snapshot.get("achievements")
+    if "achievements" not in seen and valid_rows(records):
+        rows.append(("achievements", "도전과제", [
+            (row["name"], row.get("first") or "미달성", str(row["count"]))
+            for row in records
+        ]))
     return rows
 
 
@@ -117,7 +125,7 @@ class LeaderboardApp:
     def __init__(self):
         pygame.display.init()
         pygame.font.init()
-        pygame.display.set_caption("Sans - 실시간 킬 순위")
+        pygame.display.set_caption("Sans - 실시간 킬 순위 · 도전과제")
         self.screen = pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
         self.clock = pygame.time.Clock()
         self.title_font = get_game_font(36)
@@ -132,6 +140,7 @@ class LeaderboardApp:
         pygame.key.stop_text_input()
         self.modes = []
         self.selected_mode_id = None
+        self.achievements_selected = False
         self.rows = []
         self.mode_button_rects = []
         self.status = "게임 서버를 실행한 뒤 연결하세요."
@@ -166,6 +175,7 @@ class LeaderboardApp:
             self._disconnect("서버 연결 중...")
             self.last_address = host
             self.selected_mode_id = None
+            self.achievements_selected = False
         elif not self.online:
             self.status = "서버 연결 중..."
         self.refreshing = True
@@ -204,19 +214,29 @@ class LeaderboardApp:
         self.online = True
         self.modes = rows
         mode_ids = {mode_id for mode_id, _label, _standings in self.modes}
-        if self.selected_mode_id not in mode_ids:
+        # An idle festival display should follow the next match automatically
+        # unless the operator explicitly chose the achievements tab.
+        if (self.selected_mode_id not in mode_ids
+                or (self.selected_mode_id == "achievements" and not self.achievements_selected
+                    and len(mode_ids) > 1)):
             self.selected_mode_id = self.modes[0][0] if self.modes else None
+            self.achievements_selected = False
+            self.scroll_offset = 0
         self.rows = self._selected_rows()
         self._scroll(0)
-        self.status = (
-            "진행 중인 모드가 없습니다."
-            if not self.modes
-            else (
-                "선택한 모드에 플레이어가 없습니다."
-                if not self.rows
-                else f"실시간 업데이트 · {len(self.rows)}명"
-            )
-        )
+        self._update_status()
+
+    def _update_status(self):
+        if not self.modes:
+            self.status = "진행 중인 모드가 없습니다."
+        elif self.selected_mode_id == "achievements":
+            self.status = f"실시간 업데이트 · 도전과제 {len(self.rows)}개"
+            if len(self.modes) == 1:
+                self.status += " · 진행 중인 경기 없음"
+        elif self.rows:
+            self.status = f"실시간 업데이트 · {len(self.rows)}명"
+        else:
+            self.status = "선택한 모드에 플레이어가 없습니다."
 
     def _selected_rows(self):
         for mode_id, _label, standings in self.modes:
@@ -225,16 +245,15 @@ class LeaderboardApp:
         return []
 
     def _select_mode(self, mode_id):
-        if not self.online or mode_id == self.selected_mode_id:
+        if not self.online:
+            return
+        self.achievements_selected = mode_id == "achievements"
+        if mode_id == self.selected_mode_id:
             return
         self.selected_mode_id = mode_id
         self.rows = self._selected_rows()
         self.scroll_offset = 0
-        self.status = (
-            "선택한 모드에 플레이어가 없습니다."
-            if not self.rows
-            else f"실시간 업데이트 · {len(self.rows)}명"
-        )
+        self._update_status()
 
     def _visible_row_count(self):
         space = self.screen.get_height() - TABLE_TOP - FOOTER_HEIGHT - HEADER_HEIGHT - 10
@@ -249,8 +268,10 @@ class LeaderboardApp:
         limit = max(0, max(map(len, self._columns())) - self._visible_row_count())
         self.scroll_offset = min(limit, max(0, self.scroll_offset + delta))
 
-    def _draw_text(self, text, font, color, position, anchor="topleft"):
+    def _draw_text(self, text, font, color, position, anchor="topleft", max_width=None):
         rendered = font.render(str(text), True, color)
+        if max_width and rendered.get_width() > max_width:
+            rendered = pygame.transform.smoothscale(rendered, (max_width, rendered.get_height()))
         rect = rendered.get_rect(**{anchor: position})
         self.screen.blit(rendered, rect)
         return rect
@@ -258,9 +279,10 @@ class LeaderboardApp:
     def _draw(self):
         width, height = self.screen.get_size()
         self.screen.fill(BACKGROUND)
-        self._draw_text("실시간 킬 순위", self.title_font, TEXT, (32, 24))
+        achievements = self.selected_mode_id == "achievements"
+        self._draw_text("도전과제" if achievements else "실시간 킬 순위", self.title_font, TEXT, (32, 24))
         self._draw_text(
-            "게임 서버의 경기별 순위를 표시합니다.",
+            "서버 전체의 최초 달성자와 달성 인원입니다." if achievements else "게임 서버의 경기별 순위를 표시합니다.",
             self.small_font,
             MUTED,
             (34, 72),
@@ -351,13 +373,14 @@ class LeaderboardApp:
         pygame.display.flip()
 
     def _draw_standings(self, rect, rows, team):
+        achievements = self.selected_mode_id == "achievements"
         title, color = TEAMS[team] if team is not None else ("순위", ACCENT)
         pygame.draw.rect(self.screen, PANEL, rect, border_radius=8)
         pygame.draw.rect(self.screen, (60, 75, 92), rect, 1, border_radius=8)
-        name_x = rect.left + 80
-        for text, x, anchor in ((title, rect.left + 18, "midleft"),
-                                ("닉네임", name_x, "midleft"),
-                                ("킬 수", rect.right - 18, "midright")):
+        name_x = rect.left + (rect.width // 3 if achievements else 80)
+        for text, x, anchor in (("도전과제" if achievements else title, rect.left + 18, "midleft"),
+                                ("최초 달성자" if achievements else "닉네임", name_x, "midleft"),
+                                ("전체 달성자 수" if achievements else "킬 수", rect.right - 18, "midright")):
             self._draw_text(text, self.small_font, color, (x, rect.top + 26), anchor)
         pygame.draw.line(self.screen, color, (rect.left + 14, rect.top + 50),
                          (rect.right - 14, rect.top + 50), 2)
@@ -374,6 +397,14 @@ class LeaderboardApp:
                 pygame.draw.rect(self.screen, (35, 47, 62),
                                  (rect.left + 8, y - 4, rect.width - 16, ROW_HEIGHT),
                                  border_radius=4)
+            if achievements:
+                self._draw_text(rank, self.small_font, TEXT, (rect.left + 18, y + 16),
+                                "midleft", name_x - rect.left - 32)
+                self._draw_text(name, self.small_font if rect.width < 750 else self.body_font,
+                                MUTED if kills == "0" else color, (name_x, y + 16),
+                                "midleft", rect.right - name_x - 135)
+                self._draw_text(f"{kills}명", self.small_font, TEXT, (rect.right - 18, y + 16), "midright")
+                continue
             self._draw_text(rank, self.small_font, color, (rect.left + 22, y + 16), "midleft")
             self.screen.set_clip((name_x, y, rect.width - 150, ROW_HEIGHT))
             self._draw_text(name, self.body_font, TEXT, (name_x, y + 16), "midleft")

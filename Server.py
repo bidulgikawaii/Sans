@@ -2,7 +2,9 @@ from collections import deque
 import math
 import os
 import socket
+import sqlite3
 import threading
+from AchievementServer import AchievementStore, MatchAchievements, profile_key
 import NetworkProtocol as protocol
 from AdminAuth import AdminAuth, load_security
 from AdminSkill import AdminAccess, Movement, RoundControl, Session
@@ -132,6 +134,7 @@ from LeaderboardAPI import (
 auth = AdminAuth()
 admin_access = AdminAccess()
 tls_context = None
+achievement_store = None
 
 # 서버가 총괄하는 플레이어들의 실시간 딕셔너리
 # 클라이언트 이벤트를 검증해 HP와 승리 상태를 갱신하고, 결과를 스냅샷으로 돌려줍니다.
@@ -151,6 +154,7 @@ def _expire_player_shields(now):
 
 def new_match_events():
     return {
+        "achievements": MatchAchievements(achievement_store),
         "control": RoundControl(),
         "reverse": ReverseRound(),
         "armed_bombs": {},
@@ -197,7 +201,7 @@ def new_match_events():
 
 def append_kill_event(
     events, killer_id, target_id, killer_name, target_name, weapon_id, cause,
-    bat_launch=None,
+    bat_launch=None, *, mode=None,
 ):
     event = {
         "event_id": events["next_kill_event_id"],
@@ -213,6 +217,12 @@ def append_kill_event(
         event["bat_launch"] = bat_launch
     events["kill_events"].append(event)
     events["next_kill_event_id"] += 1
+    if achievement_store and mode is not None:
+        with player_lock:
+            if _achievement_combat(events, mode, killer_id, target_id, event["created_at"]):
+                events["achievements"].kill(
+                    killer_id, target_id, players[killer_id]["hp"], event["created_at"]
+                )
 
 
 def serialize_linked_clones(clones, now):
@@ -378,6 +388,7 @@ def skip_game_phase(mode, now):
         )  # 라운드 승패 또는 시리즈 종료 결과를 받습니다.
         if outcome is None:  # 활성 라운드가 아니어서 결과를 만들지 못했는지 확인합니다.
             return "no_phase"  # 잘못된 상태에서는 페이즈를 변경하지 않습니다.
+        events["achievements"].flagdown_end(series, lobby.team_assignments)
         carry_forward_used_flagdown_skills(series)  # 다음 선택에서 이전 스킬이 다시 나오지 않도록 밴 목록에 반영합니다.
         if outcome == "result":  # 시리즈가 계속되면 결과 페이즈에 필요한 임시 상태를 정리합니다.
             events["control"].clear()  # 관리자 경기 제어 효과를 초기화합니다.
@@ -836,7 +847,25 @@ def is_friendly_fire(mode, attacker_id, target_id, lobby):
     )
 
 
-def _append_damage_event(events, mode, event):
+def _achievement_active(events, mode, pid, now):
+    return (
+        mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN)
+        and match_events[mode] is events and lobby.started[mode]
+        and mode not in completed_match_winner_ids
+        and pid in lobby.match_player_ids[mode] and pid in players
+        and not match_time_expired(mode, now)
+    )
+
+
+def _achievement_combat(events, mode, attacker, target, now):
+    return (
+        _achievement_active(events, mode, attacker, now)
+        and target in lobby.match_player_ids[mode] and target in players
+        and not is_friendly_fire(mode, attacker, target, lobby)
+    )
+
+
+def _append_damage_event(events, mode, event, *, skill=None):
     """실제 피해가 발생한 순간의 방향만 기록하고 공격자 좌표는 전송하지 않습니다."""
     attacker_id = event.get("attacker_id")
     target_id = event.get("target_id")
@@ -849,6 +878,10 @@ def _append_damage_event(events, mode, event):
     event["event_id"] = events["next_damage_event_id"]
     events["damage_events"].append(event)
     events["next_damage_event_id"] += 1
+    if achievement_store:
+        with player_lock:
+            if _achievement_combat(events, mode, attacker_id, target_id, event["created_at"]):
+                events["achievements"].damage(event, skill, players[target_id]["hp"])
 
 
 def get_last_match_player(mode, match_started, active_match_player_ids):
@@ -1111,6 +1144,13 @@ def _match_snapshot(mode, events, viewer, session, lobby_state, now, *, spectato
     return snapshot
 
 
+def _deliver_achievements(events, viewer, snapshot):
+    # Keep disk access outside player_lock, including on the final result packet.
+    if achievement_store:
+        member = events["achievements"].members.get(viewer)
+        achievement_store.deliver(member, snapshot.get("players", snapshot).get(viewer))
+
+
 def _finish_result_delivery(mode, player_id):
     with player_lock:
         pending_ids = result_pending_player_ids.get(mode, set())
@@ -1137,6 +1177,7 @@ def handle_client(conn, player_id):
             "init_id": player_id, "seed": SERVER_SEED,
             "admin_available": auth.enabled and conn.secure,
             "admin_version": protocol.ADMIN_VERSION,
+            "achievements": achievement_store is not None,
         }))
     except OSError as error:
         print(f"[접속 초기화 실패] {player_id}: {type(error).__name__} {error}")
@@ -1209,8 +1250,19 @@ def handle_client(conn, player_id):
                 break
 
             client_data = protocol.loads(data)
+            if client_data.get("type") == "achievements":
+                key = profile_key(client_data.get("profile"))
+                response = {"type": "achievements"}
+                if achievement_store and key:
+                    achievement_store.flush()
+                    response.update(achievement_store.snapshot(key, client_data.get("revision")))
+                conn.sendall(protocol.dumps(response))
+                continue
+
             if client_data.get("type") == "admin":
                 result = admin_request(session, player_id, client_data, ip, conn.secure)
+                if achievement_store and result == "phase_skipped":
+                    achievement_store.flush()
                 del client_data, data
                 conn.sendall(protocol.dumps({"type": "admin", "result": result,
                                              "revision": admin_access.revision}))
@@ -1348,6 +1400,8 @@ def handle_client(conn, player_id):
                             compact=client_data.get("shared_snapshot") is True,
                         )
                     completed = mode in completed_match_winner_ids
+                if mode is not None:
+                    _deliver_achievements(events, player_id, snapshot)
                 conn.sendall(protocol.dumps(snapshot))
                 if completed:
                     _finish_result_delivery(mode, player_id)
@@ -1380,6 +1434,7 @@ def handle_client(conn, player_id):
                             requested_name or f"유저_{player_id}"
                         )[:16]
                         if previous_mode is not None and previous_mode != requested_mode:
+                            match_events[previous_mode]["achievements"].members.pop(player_id, None)
                             match_events[previous_mode]["sent_event_ids"].pop(player_id, None)
                             match_events[previous_mode]["control"].leave(player_id)
                             match_events[previous_mode]["reverse"].leave(player_id)
@@ -1465,6 +1520,10 @@ def handle_client(conn, player_id):
                     lobby_status = lobby.status(player_id, mode=requested_mode)
                     lobby_status["accepted"] = accepted
                     if accepted:
+                        if previous_mode != requested_mode:
+                            match_events[requested_mode]["achievements"].join(
+                                player_id, client_data.get("achievement_profile"), player["name"]
+                            )
                         if requested_mode == GAME_MODE_DEATHMATCH:
                             lobby_status["spawn_index"] = players[player_id]["spawn_index"]
                         elif requested_mode == GAME_MODE_FLAGDOWN:
@@ -1505,6 +1564,7 @@ def handle_client(conn, player_id):
                 with player_lock:
                     mode = lobby.mode_for(player_id)
                     if mode is not None:
+                        match_events[mode]["achievements"].members.pop(player_id, None)
                         match_events[mode]["sent_event_ids"].pop(player_id, None)
                         match_events[mode]["control"].leave(player_id)
                         match_events[mode]["reverse"].leave(player_id)
@@ -1752,6 +1812,9 @@ def handle_client(conn, player_id):
                         events["supply_collection_events"].append(collection_event)
                         events["next_supply_collection_id"] += 1
                         events["supply_drops"].pop(drop_id, None)
+                        if (achievement_store and players[player_id]["hp"] > 0
+                                and _achievement_active(events, mode, player_id, now_monotonic)):
+                            events["achievements"].award(player_id, "supply")
 
             map_width, map_height = mode_map_dimensions(mode)
             for field, event_name in (
@@ -2606,6 +2669,7 @@ def handle_client(conn, player_id):
                             linked_target.get("name", "플레이어"),
                             hit_weapon_id,
                             "spirit_clone",
+                            mode=mode,
                         )
                     if clone["hp"] <= 0:
                         events["linked_clones"].remove(clone)
@@ -2765,6 +2829,7 @@ def handle_client(conn, player_id):
                             "direction_y": target.get("posY", 0) - players[attacker_id].get("posY", 0),
                         }
                         if is_bat_hit else None,
+                        mode=mode,
                     )
                 if stun_ms and target["hp"] > 0:
                     target["stunned_until"] = max(
@@ -3177,6 +3242,8 @@ def handle_client(conn, player_id):
                                 events["flagdown_progress"],
                                 now_monotonic,
                             )
+                            if outcome:
+                                events["achievements"].flagdown_end(flagdown_series, lobby.team_assignments)
                             carry_forward_used_flagdown_skills(flagdown_series)
                             if outcome == "result":
                                 events["control"].clear()
@@ -3236,6 +3303,7 @@ def handle_client(conn, player_id):
                     ]
                     completed_match_winner_ids[mode] = winner_ids
                     result_pending_player_ids[mode] = active_match_ids
+                    events["achievements"].deathmatch_end(winner_ids, scores)
                 active_match_player_ids = (
                     set(match_player_ids)
                     & lobby.active_player_ids(mode)
@@ -3270,6 +3338,7 @@ def handle_client(conn, player_id):
                     mode, events, player_id, session, lobby_state, now_monotonic,
                     spectator=False, compact=client_data.get("shared_snapshot") is True,
                 )
+            _deliver_achievements(events, player_id, snapshot)
             conn.sendall(protocol.dumps(snapshot))
             if winner_ids is not None:
                 _finish_result_delivery(mode, player_id)
@@ -3281,9 +3350,12 @@ def handle_client(conn, player_id):
     finally:
         print(f"[퇴장] 플레이어 {player_id}번 접속 종료")
 
+        if achievement_store:
+            achievement_store.flush()
         with player_lock:
             mode = lobby.mode_for(player_id)
             if mode is not None:
+                match_events[mode]["achievements"].members.pop(player_id, None)
                 match_events[mode]["sent_event_ids"].pop(player_id, None)
                 match_events[mode]["control"].leave(player_id)
                 match_events[mode]["reverse"].leave(player_id)
@@ -3321,7 +3393,7 @@ def get_leaderboard_snapshot():
             for definition in game_modes
             if definition.mode_id in started_modes
         }
-        return build_leaderboard_snapshot(
+        snapshot = build_leaderboard_snapshot(
             game_modes,
             started_modes,
             active_player_ids,
@@ -3329,9 +3401,13 @@ def get_leaderboard_snapshot():
             match_events,
             team_assignments=lobby.team_assignments,
         )
+    if achievement_store:
+        achievement_store.flush()
+        snapshot["achievements"] = achievement_store.snapshot()["achievements"]
+    return snapshot
 
 def main():
-    global auth, tls_context
+    global auth, tls_context, achievement_store
     profile = ONLINE_PROFILE or {}
     local_bind = "127.0.0.1" if LOCAL_TLS_DIR is not None else "0.0.0.0"
     bind_ip = os.getenv("SANS_BIND") or profile.get("host", local_bind)
@@ -3342,6 +3418,12 @@ def main():
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.bind((bind_ip, port))
     server.listen()
+    try:
+        achievement_store = AchievementStore()
+        for events in match_events.values():
+            events["achievements"].store = achievement_store
+    except (sqlite3.Error, OSError) as error:
+        print(f"[도전과제] 저장소를 열지 못해 도전과제만 비활성화합니다. {error}")
     advertised_ip = profile.get("host", bind_ip if bind_ip != "0.0.0.0" else SERVER_IP)
     print(f"서버 시작: {advertised_ip}:{port} (수신 주소 {bind_ip})")
     print(f"TLS={bool(tls_context)} / 관리자 인증={auth.enabled}")
@@ -3373,13 +3455,17 @@ def main():
             f"http://{leaderboard_host}:{LEADERBOARD_PORT}/api/leaderboard"
         )
 
-    while True:
-        conn, addr = server.accept()
-        player_id = generate_player_id()
-        current_count = update_player_count(1)
-        print(f"[접속] 새로운 플레이어 (ID: {player_id})")
-        print(f"[카운트] 현재 접속 인원: {current_count}")
-        threading.Thread(target=handle_client, args=(conn, player_id), daemon=True).start()
+    try:
+        while True:
+            conn, addr = server.accept()
+            player_id = generate_player_id()
+            current_count = update_player_count(1)
+            print(f"[접속] 새로운 플레이어 (ID: {player_id})")
+            print(f"[카운트] 현재 접속 인원: {current_count}")
+            threading.Thread(target=handle_client, args=(conn, player_id), daemon=True).start()
+    finally:
+        if achievement_store:
+            achievement_store.close()
 
 
 if __name__ == "__main__":

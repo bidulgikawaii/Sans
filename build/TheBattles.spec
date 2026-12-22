@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:/Users/USER/Documents/GitHub/Sans/TheTest.py'],
-    pathex=['C:/Users/USER/Documents/GitHub/Sans'],
+    ['E:/20217정진욱/Sans/TheTest.py'],
+    pathex=['E:/20217정진욱/Sans'],
     binaries=[],
-    datas=[('C:/Users/USER/Documents/GitHub/Sans/Image', 'Image'), ('C:/Users/USER/Documents/GitHub/Sans/Font', 'Font'), ('C:/Users/USER/Documents/GitHub/Sans/Sound', 'Sound')],
+    datas=[('E:/20217정진욱/Sans/Image', 'Image'), ('E:/20217정진욱/Sans/Font', 'Font'), ('E:/20217정진욱/Sans/Sound', 'Sound')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:/Users/USER/Documents/GitHub/Sans/LeaderboardClient.py'],
-    pathex=['C:/Users/USER/Documents/GitHub/Sans'],
+    ['E:/20217정진욱/Sans/LeaderboardClient.py'],
+    pathex=['E:/20217정진욱/Sans'],
     binaries=[],
-    datas=[('C:/Users/USER/Documents/GitHub/Sans/Image', 'Image'), ('C:/Users/USER/Documents/GitHub/Sans/Font', 'Font'), ('C:/Users/USER/Documents/GitHub/Sans/Sound', 'Sound')],
+    datas=[('E:/20217정진욱/Sans/Font', 'Font')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -19,26 +19,20 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name='TheBattlesLeaderboard',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-)
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='TheBattlesLeaderboard',
 )

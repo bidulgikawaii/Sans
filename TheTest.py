@@ -97,6 +97,7 @@ from GameAudio import (
     play_scheduled_effect_sounds,
     play_weapon_sound,
     schedule_effect_sound,
+    update_background_music,
     set_effect_volume,
 )
 from Zone import MagneticZone
@@ -244,8 +245,6 @@ _rotated_surface_cache = {}
 _player_name_surface_cache = {}
 _deathmatch_leaderboard_text_cache = {}
 _mine_render_surface = None
-HEAL_INVENTORY_PANEL_RECT = pygame.Rect(30, 220, 330, 112)
-HEAL_ITEM_RECT = pygame.Rect(42, 236, 68, 68)
 
 
 def _scale_cached(image, size, smooth=True):
@@ -716,6 +715,7 @@ golden_sunset_started_at = 0
 active_mines = []
 pending_mine_placements = []
 pending_mine_removal_requests = []
+pending_ward_damage_requests = []
 next_mine_request_id = 1
 processed_mine_blast_ids = set()
 last_processed_flagdown_reward_id = 0
@@ -1155,37 +1155,6 @@ def use_healing_item():
     system_message = f"회복 아이템 사용: 체력 {heal_amount} 회복"
 
 
-def draw_healing_inventory(surface):
-    if not healing_inventory_open:
-        return
-    pygame.draw.rect(surface, (20, 28, 32), HEAL_INVENTORY_PANEL_RECT, border_radius=4)
-    pygame.draw.rect(surface, (100, 220, 145), HEAL_INVENTORY_PANEL_RECT, 2, border_radius=4)
-    pygame.draw.rect(surface, (42, 62, 48), HEAL_ITEM_RECT, border_radius=4)
-    pygame.draw.rect(surface, (130, 235, 155), HEAL_ITEM_RECT, 2, border_radius=4)
-    pygame.draw.rect(surface, (225, 245, 225), (HEAL_ITEM_RECT.x + 28, HEAL_ITEM_RECT.y + 12, 12, 44))
-    pygame.draw.rect(surface, (225, 245, 225), (HEAL_ITEM_RECT.x + 12, HEAL_ITEM_RECT.y + 28, 44, 12))
-    title = GuiFont.render("회복 아이템", True, (225, 245, 225))
-    count = GuiFont.render(f"x {healing_item_count}", True, (150, 255, 170))
-    hint = GuiFont.render(
-        f"클릭 또는 {key_label('use_healing')} 사용", True, (190, 205, 195)
-    )
-    surface.blit(title, (HEAL_ITEM_RECT.right + 12, HEAL_ITEM_RECT.y - 2))
-    surface.blit(count, (HEAL_ITEM_RECT.right + 12, HEAL_ITEM_RECT.y + 28))
-    surface.blit(hint, (HEAL_ITEM_RECT.right + 12, HEAL_ITEM_RECT.y + 54))
-    now = pygame.time.get_ticks()
-    heal_cooldown_remaining = max(
-        0, HEAL_ITEM_COOLDOWN_MS - (now - last_healing_item_used_at)
-    )
-    draw_cooldown_indicator(
-        surface,
-        HEAL_ITEM_RECT,
-        heal_cooldown_remaining,
-        HEAL_ITEM_COOLDOWN_MS,
-        GuiFont,
-        (160, 255, 180),
-    )
-
-
 def collect_treasure(tile_position, from_bullet=False):
     global preserve_magazine_after_chest, system_message
     if not tile_position:
@@ -1246,7 +1215,6 @@ vision_shapes = (VISION_CIRCLE, VISION_CONE, VISION_RECTANGLE, VISION_LINE)
 vision_shape_index = 0
 
 inventory_open = False
-healing_inventory_open = False
 healing_item_count = 0
 last_healing_item_used_at = -HEAL_ITEM_COOLDOWN_MS
 minimap_visible = True
@@ -1276,7 +1244,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global weapon_fire_until, weapon_smoke_until, aim_lock_until, aim_locked_pos
     global game_start_banner_until, game_start_banner_started_at
     global game_start_banner_duration_ms
-    global vision_shape_override, vision_shape_index, inventory_open, healing_inventory_open
+    global vision_shape_override, vision_shape_index, inventory_open
     global healing_item_count, mouse_fire_hold, last_healing_item_used_at
     global last_processed_flagdown_reward_id
     global flagdown_round_number, flagdown_phase, flagdown_banned_skills
@@ -1334,6 +1302,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     pending_supply_spawn_requests.clear()
     pending_mine_placements.clear()
     pending_mine_removal_requests.clear()
+    pending_ward_damage_requests.clear()
     processed_mine_blast_ids.clear()
     pending_supply_collect_ids.clear()
     pending_bush_leaf_requests.clear()
@@ -1449,7 +1418,6 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     vision_shape_index = 0
     vision_shape_override = None
     inventory_open = False
-    healing_inventory_open = False
     mouse_fire_hold = False
     visibility_polygon_cache.clear()
     my_player.Hp = my_player.MaxHp
@@ -3728,6 +3696,7 @@ def remove_mine_or_ward_at_cursor():
     nearest_distance = max_distance
     nearest_mine = None
     nearest_ward_index = None
+    nearest_enemy_ward = None
     local_mine_removal = practice_mode_active or debug_mode
     for mine in active_mines:
         if not isinstance(mine, dict):
@@ -3765,6 +3734,24 @@ def remove_mine_or_ward_at_cursor():
             nearest_distance = distance
             nearest_ward_index = index
             nearest_mine = None
+    if not local_mine_removal:
+        own_team = server_players.get(network.player_id, {}).get("team_id")
+        for owner_id, player_info in server_players.items():
+            if str(owner_id) == str(network.player_id) or player_info.get("hp", 0) <= 0:
+                continue
+            if selected_game_mode == GAME_MODE_FLAGDOWN and player_info.get("team_id") == own_team:
+                continue
+            for ward in player_info.get("wards", []):
+                try:
+                    ward_x, ward_y = map(float, ward)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                distance = math.hypot(target_x - ward_x, target_y - ward_y)
+                if distance < nearest_distance:
+                    nearest_distance = distance
+                    nearest_enemy_ward = (owner_id, ward_x, ward_y)
+                    nearest_ward_index = None
+                    nearest_mine = None
     if nearest_mine is not None:
         mine_id = nearest_mine.get("mine_id")
         if local_mine_removal:
@@ -3781,12 +3768,21 @@ def remove_mine_or_ward_at_cursor():
         wards.pop(nearest_ward_index)
         system_message = "와드를 제거했습니다."
         return
+    if nearest_enemy_ward is not None:
+        owner_id, ward_x, ward_y = nearest_enemy_ward
+        request = {"owner_id": owner_id, "x": ward_x, "y": ward_y}
+        if request not in pending_ward_damage_requests:
+            pending_ward_damage_requests.append(request)
+            system_message = f"상대 와드 공격 ({WARD_HP}회 필요)"
+        else:
+            system_message = "와드 공격 요청을 처리 중입니다."
+        return
     system_message = "주변에 제거할 지뢰나 와드가 없습니다."
 
 
 def handle_key_event(event, _mouse_pos):
     global inventory_open, debug_mode, system_message, show_hitboxes
-    global healing_inventory_open, coordinate_overlay_enabled, minimap_visible
+    global coordinate_overlay_enabled, minimap_visible
     global third_weapon_id
     global practice_weapon_selection
     if event.key == get_key("toggle_minimap"):
@@ -3849,13 +3845,6 @@ def handle_key_event(event, _mouse_pos):
     if event.key == pygame.K_F9:
         show_hitboxes = not show_hitboxes
         system_message = f"히트박스 표시: {'켜짐' if show_hitboxes else '꺼짐'}"
-        return
-
-    if event.key == get_key("healing_inventory"):
-        healing_inventory_open = not healing_inventory_open
-        if healing_inventory_open:
-            inventory_open = False
-            clear_selected_skill()
         return
 
     slot_key_names = {
@@ -3941,7 +3930,7 @@ def request_game_exit():
 
 
 def toggle_inventory():
-    global inventory_open, healing_inventory_open
+    global inventory_open
     if (
         selected_game_mode == GAME_MODE_FLAGDOWN
         and ScreenState == "GameView"
@@ -3951,9 +3940,7 @@ def toggle_inventory():
         clear_selected_skill()
         return
     inventory_open = not inventory_open
-    if inventory_open:
-        healing_inventory_open = False
-    else:
+    if not inventory_open:
         clear_selected_skill()
 
 
@@ -4331,7 +4318,10 @@ def _plasma_beam_render_width(beam, zoom):
         max(0, min(edge_distances)) if edge_distances else 0,
     )
     source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-    return max(1, round(visible_length / max(0.05, 1.0 - source_ratio)))
+    return min(
+        max(1, round(visible_length / max(0.05, 1.0 - source_ratio))),
+        round(math.hypot(ScreenX, ScreenY) * 1.25),
+    )
 
 
 def _prepare_plasma_beam_frames(beam):
@@ -4349,11 +4339,13 @@ def _plasma_beam_frame(beam, frame_index):
     if not source_frames:
         return None
     source_frame = source_frames[frame_index]
-    width = beam["rendered_width"] * 2
+    # Plasma art is a fullscreen effect; avoid the old 4x oversized temporary
+    # surfaces, which made every animation frame expensive to rotate.
+    width = max(1, beam["rendered_width"])
     height = max(
         1,
         round(width * source_frame.get_height() / source_frame.get_width()),
-    ) * 2
+    )
     source_bounds = source_frame.get_bounding_rect(min_alpha=1)
     if not source_bounds.width or not source_bounds.height:
         beam["rendered_frame_index"] = frame_index
@@ -4394,19 +4386,19 @@ def _golden_revolver_impact(x, y, remaining_ms):
         return
     screen_shake = min(SCREEN_SHAKE_MAX, screen_shake + 10)
     particles.emit(
-        x, y, (255, 235, 155), count=90, speed=210,
+        x, y, (255, 235, 155), count=36, speed=210,
         lifetime=remaining_ms, size=8, gravity=-20,
     )
     particles.emit(
-        x, y, (255, 185, 70), count=55, speed=150,
+        x, y, (255, 185, 70), count=22, speed=150,
         lifetime=remaining_ms, size=6, gravity=75,
     )
     particles.ring(
-        x, y, (255, 250, 210), count=48, radius=95,
+        x, y, (255, 250, 210), count=24, radius=95,
         lifetime=remaining_ms, size=7,
     )
     particles.ring(
-        x, y, (255, 190, 65), count=32, radius=145,
+        x, y, (255, 190, 65), count=18, radius=145,
         lifetime=remaining_ms, size=5,
     )
 
@@ -5067,9 +5059,6 @@ def handle_mouse_down(event, mouse_pos):
             system_message = f"[{skill_name}] 선택됨. Q, E 또는 T를 눌러 슬롯을 지정하세요."
         else:
             system_message = "보유 스킬 아이콘을 선택하세요."
-        return
-    if healing_inventory_open and HEAL_ITEM_RECT.collidepoint(mouse_pos):
-        use_healing_item()
         return
     mouse_fire_hold = weapon_state.config.automatic
     fire_bullet()
@@ -5873,6 +5862,7 @@ def GameFrame(practice_mode: bool = False):
     send_data["hook_release_requests"] = list(pending_hook_release_requests)
     send_data["mine_placement_requests"] = list(pending_mine_placements)
     send_data["mine_removal_requests"] = list(pending_mine_removal_requests)
+    send_data["ward_damage_requests"] = list(pending_ward_damage_requests)
     send_data["owned_skills"] = [
         skill_name for skill_name in FLAGDOWN_SKILL_NAMES
         if skill_name in owned_skills
@@ -6501,6 +6491,14 @@ def GameFrame(practice_mode: bool = False):
                 pending_supply_spawn_requests.clear()
                 pending_supply_collect_ids.clear()
                 pending_mine_removal_requests.clear()
+                pending_ward_damage_requests.clear()
+                reported_wards = own_snapshot.get("wards", [])
+                if isinstance(reported_wards, list):
+                    wards[:] = [
+                        (float(ward[0]), float(ward[1]))
+                        for ward in reported_wards
+                        if isinstance(ward, (list, tuple)) and len(ward) == 2
+                    ]
                 for collection_event in _snapshot_events(
                     own_snapshot, "supply_collection_events"
                 ):
@@ -6702,7 +6700,10 @@ def GameFrame(practice_mode: bool = False):
         AimCameraPosY,
         camera_zoom,
     )
-    Weapon_Angle = Tool.GetAtn2Angle_Degrees(aim_player_center, Weapon_Pos)
+    # Match the aim point used by projectile launch; raw cursor coordinates
+    # made the held weapon point somewhere else at non-1.0 sensitivity.
+    aim_screen_pos = get_aim_mouse_position(AimCameraPosX, AimCameraPosY)
+    Weapon_Angle = Tool.GetAtn2Angle_Degrees(aim_player_center, aim_screen_pos)
     angle_delta = (Weapon_Angle - vision_angle + 180) % 360 - 180
     vision_alpha = max(0.015, min(0.85, 0.14 * settings["mouse_sensitivity"]))
     vision_angle = (vision_angle + angle_delta * vision_alpha) % 360
@@ -6942,7 +6943,7 @@ def GameFrame(practice_mode: bool = False):
             frame = _plasma_beam_frame(beam, frame_index)
             if frame is None:
                 continue
-            source_offset = beam["rendered_width"] * 2 * (
+            source_offset = beam["rendered_width"] * (
                 0.5 - min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
             )
             cannon_center = (
@@ -8765,7 +8766,9 @@ def GameFrame(practice_mode: bool = False):
     for player_id, player_info in frame_server_players.items():
         if str(player_id) == str(network.player_id) or is_hidden_player(player_info):
             continue
-        for ward_x, ward_y in player_info.get("wards", []):
+        enemy_wards = player_info.get("wards", [])
+        enemy_ward_hp = player_info.get("ward_hp", [])
+        for ward_index, (ward_x, ward_y) in enumerate(enemy_wards):
             if TileGene.is_point_visible_from(
                 player_world_x,
                 player_world_y,
@@ -8780,6 +8783,22 @@ def GameFrame(practice_mode: bool = False):
                 draw_ward(
                     display, ward_x, ward_y, CameraPosX, CameraPosY, camera_zoom,
                     IML.GetWardImage(),
+                )
+                ward_health = (
+                    enemy_ward_hp[ward_index]
+                    if ward_index < len(enemy_ward_hp)
+                    else WARD_HP
+                )
+                ward_screen = world_to_screen(
+                    ward_x, ward_y, CameraPosX, CameraPosY, camera_zoom
+                )
+                ward_bar = pygame.Rect(
+                    round(ward_screen[0] - 18), round(ward_screen[1] - 25), 36, 5
+                )
+                pygame.draw.rect(display, (24, 30, 38), ward_bar)
+                pygame.draw.rect(
+                    display, (255, 100, 115),
+                    (ward_bar.x, ward_bar.y, round(ward_bar.width * max(0, ward_health) / WARD_HP), ward_bar.height),
                 )
 
     if my_player.Hp > 0 and shield_hp > 0:
@@ -9211,7 +9230,6 @@ def GameFrame(practice_mode: bool = False):
     if my_player.Hp > 0:
         draw_reverse_hud(display, KillFeedFont, reverse_ms, SKILL_PANEL_Y - 10)
     hovered_skill = draw_skill_inventory(display, MousePos, inventory_open)
-    draw_healing_inventory(display)
 
     # 하단 퀵슬롯 (�익슬롯은 항상 보임)
     for slot in quick_slots:
@@ -9383,6 +9401,7 @@ def PracticeGameView():
 
 cursor_before_block = None
 while running:
+    update_background_music(ScreenState)
     scene_state_before = ScreenState
     display.fill((0,0,0))
     if ScreenState == "MainView":

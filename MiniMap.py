@@ -4,6 +4,7 @@ import pygame
 from FontAssets import get_game_font
 from FlagdownBases import flagdown_base_bounds
 from GameRendering import draw_hawk_eye_marker
+from Config import FLAGDOWN_CAPTURE_RADIUS
 
 
 class MiniMap:
@@ -133,6 +134,25 @@ class MiniMap:
         marker_surface = self._marker_surface
         marker_surface.fill((0, 0, 0, 0))
         if flagdown_team_id in (0, 1):
+            world_center = (
+                self.tile_generator.map_width * self.tile_generator.tile_size / 2,
+                self.tile_generator.map_height * self.tile_generator.tile_size / 2,
+            )
+            center = self._world_to_map(*world_center)
+            radius_x = max(1, round(
+                FLAGDOWN_CAPTURE_RADIUS * self.size[0]
+                / max(1, self.tile_generator.map_width * self.tile_generator.tile_size)
+            ))
+            radius_y = max(1, round(
+                FLAGDOWN_CAPTURE_RADIUS * self.size[1]
+                / max(1, self.tile_generator.map_height * self.tile_generator.tile_size)
+            ))
+            capture_rect = pygame.Rect(
+                center[0] - radius_x, center[1] - radius_y,
+                radius_x * 2, radius_y * 2,
+            )
+            pygame.draw.ellipse(marker_surface, (255, 235, 115), capture_rect, 2)
+            pygame.draw.circle(marker_surface, (255, 245, 175), center, 3)
             for team_id, color in ((0, (70, 165, 255)), (1, (255, 85, 105))):
                 base_bounds = flagdown_base_bounds(
                     team_id,

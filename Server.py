@@ -36,6 +36,8 @@ from Config import (
     MINE_TRIGGER_RADIUS,
     MELEE_ATTACK_DURATION_MS,
     SUPPLY_DROP_RADIUS,
+    SUPPLY_DROP_LIFETIME_MS,
+    SUPPLY_DROP_WARNING_MS,
     BUSH_LEAF_INTERVAL_MS,
     GAME_MODE_DEBUG,
     GAME_MODE_DEATHMATCH,
@@ -65,6 +67,8 @@ from Config import (
     SPIRIT_TRIAL_DAMAGE_RATIO,
     SCYTHE_MARK_DURATION_MS,
     SHIELD_HP,
+    WARD_HP,
+    WARD_REMOVE_RANGE,
     STUN_BULLET_SPEED,
     SUICIDE_RESPAWN_PENALTY_MS,
     BLACK_HOLE_DURATION_MS,
@@ -250,6 +254,10 @@ def reset_flagdown_round(events, series, now):
         player["active_grab_hook_id"] = None
         player["grab_hook_cooldown_until"] = 0.0
         player["third_weapon_id"] = None
+        player["wards"] = []
+        player["ward_health"] = {}
+        player["shield_hp"] = 0
+        player["shield_active"] = False
         if player.get("weapon_id") in SPECIAL_CRATE_WEAPONS:
             player["weapon_id"] = DEFAULT_WEAPON_ID
             player["weapon_name"] = WEAPONS[DEFAULT_WEAPON_ID].name
@@ -274,6 +282,24 @@ def reset_flagdown_round(events, series, now):
         player["wards"] = []
         player["is_moving"] = False
         player["position_rejected"] = True
+
+    if series.get("round_number") == 2 and series.get("round_results"):
+        previous_winner = series["round_results"][0].get("winner_team")
+        if previous_winner in (0, 1):
+            map_width, map_height = mode_map_dimensions(GAME_MODE_FLAGDOWN)
+            losing_team = 1 - previous_winner
+            drop_id = events["next_supply_drop_id"]
+            events["next_supply_drop_id"] += 1
+            events["supply_drops"][drop_id] = {
+                "id": drop_id,
+                "x": map_width * 32 * (0.25 if losing_team == 1 else 0.75),
+                "y": map_height * 32 / 2,
+                "type": "special_weapon",
+                "team_id": previous_winner,
+                "warning_duration_ms": SUPPLY_DROP_WARNING_MS,
+                "warning_until": now + SUPPLY_DROP_WARNING_MS / 1000,
+                "expires_at": now + SUPPLY_DROP_LIFETIME_MS / 1000,
+            }
 
     return start_next_flagdown_round(series, now)
 
@@ -412,7 +438,7 @@ def update_reverse_shots(mode, now, pid=None, request=None, previous=None):
 def filter_new_skills(packet, player):
     """차단 중인 연결의 새 시전만 제외한다. 기존 투사체, 그랩 적중, 지뢰는 계속 처리한다."""
     for field in ("reverse_shot", "teleport", "hook_launch_requests", "mine_placement_requests",
-                  "bomb_launches", "spectator_skill_events"):
+                  "ward_damage_requests", "bomb_launches", "spectator_skill_events"):
         packet.pop(field, None)
     packet["shield_token"] = player["shield_token"]
     packet["stealth_token"] = player["stealth_token"]
@@ -662,6 +688,7 @@ def handle_client(conn, player_id):
         "stealth_token": 0,
         "stealth_until": 0.0,
         "wards": [],
+        "ward_health": {},
         "heal_token": 0,
         "last_heal_at": 0.0,
         "shield_active": False,
@@ -1386,6 +1413,11 @@ def handle_client(conn, player_id):
                         if drop is None or drop["warning_until"] > now_monotonic:
                             continue
                         if (
+                            drop.get("team_id") in (0, 1)
+                            and lobby.team_for(player_id) != drop["team_id"]
+                        ):
+                            continue
+                        if (
                             abs(player_center_x - drop["x"]) > 36 + 18
                             or abs(player_center_y - drop["y"]) > 36 + 18
                         ):
@@ -1647,7 +1679,52 @@ def handle_client(conn, player_id):
                         normalized_wards.append((ward_x, ward_y))
             else:
                 print("[네트워크 형식 오류] wards: 목록이 아닙니다.")
+            ward_health = players[player_id].setdefault("ward_health", {})
+            for ward_x, ward_y in normalized_wards:
+                ward_key = f"{round(ward_x)}:{round(ward_y)}"
+                ward_health.setdefault(ward_key, WARD_HP)
+            normalized_wards = [
+                ward for ward in normalized_wards
+                if ward_health.get(f"{round(ward[0])}:{round(ward[1])}", WARD_HP) > 0
+            ]
             players[player_id]["wards"] = normalized_wards
+            damage_requests = client_data.get("ward_damage_requests", [])
+            if isinstance(damage_requests, list):
+                for request in damage_requests[:4]:
+                    if not isinstance(request, dict):
+                        continue
+                    owner_id = str(request.get("owner_id", ""))
+                    owner = players.get(owner_id)
+                    if (
+                        owner is None
+                        or owner_id == str(player_id)
+                        or lobby.mode_for(owner_id) != mode
+                    ):
+                        continue
+                    if mode == GAME_MODE_FLAGDOWN and lobby.team_for(owner_id) == lobby.team_for(player_id):
+                        continue
+                    try:
+                        request_x = float(request["x"])
+                        request_y = float(request["y"])
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        continue
+                    if not (math.isfinite(request_x) and math.isfinite(request_y)):
+                        continue
+                    player_center = (players[player_id]["posX"] + 36, players[player_id]["posY"] + 36)
+                    if math.hypot(player_center[0] - request_x, player_center[1] - request_y) > WARD_REMOVE_RANGE:
+                        continue
+                    ward_index = next((
+                        index for index, ward in enumerate(owner.get("wards", []))
+                        if math.hypot(ward[0] - request_x, ward[1] - request_y) <= 32
+                    ), None)
+                    if ward_index is None:
+                        continue
+                    ward_x, ward_y = owner["wards"][ward_index]
+                    ward_key = f"{round(ward_x)}:{round(ward_y)}"
+                    health = owner.setdefault("ward_health", {}).get(ward_key, WARD_HP) - 1
+                    owner["ward_health"][ward_key] = health
+                    if health <= 0:
+                        owner["wards"].pop(ward_index)
             reported_shield_token = max(
                 0,
                 parse_network_int(
@@ -2876,6 +2953,12 @@ def handle_client(conn, player_id):
                 last_sent_weapon_effect_event_ids[mode] = pending_weapon_effects[-1]["event_id"]
             for snapshot_player_id, player in snapshot.items():
                 snapshot_now = time.monotonic()
+                player["ward_hp"] = [
+                    player.get("ward_health", {}).get(
+                        f"{round(ward_x)}:{round(ward_y)}", WARD_HP
+                    )
+                    for ward_x, ward_y in player.get("wards", [])
+                ]
                 player["melee_attack_ms_remaining"] = max(
                     0, round((player.get("melee_attack_until", 0.0) - snapshot_now) * 1000)
                 )

@@ -12,6 +12,14 @@ SPATIAL_SOUND_RADII = (360, 520, 720)
 SPATIAL_SOUND_VOLUME_SCALES = (1.0, 0.62, 0.3)
 BAT_SOUND_VOLUME_SCALE = 0.6
 BLACKHOLE_SOUND_VOLUME_SCALE = 1.5
+MUSIC_VOLUME_SCALE = 0.45
+BACKGROUND_MUSIC = {
+    "title": "title.mp3",
+    "battle": "Battle.wav",
+    "flagdown_pick": "flagdownSkillSelect.mp3",
+}
+_current_music_track = None
+_failed_music_tracks = set()
 
 WEAPON_SOUND_FILES = {
     "sword_swing": "Sword swing.mp3",
@@ -212,6 +220,55 @@ def play_weapon_sound(sounds, sound_id, followup_sound_id=None):
         queue_effect_sound(channel, followup_sound, followup_filename)
 
 
+def set_background_music(track_id):
+    """Switch the looping background track only when the screen changes it."""
+    global _current_music_track
+    if track_id == _current_music_track:
+        return
+    _current_music_track = track_id
+    try:
+        if track_id is None:
+            pygame.mixer.music.stop()
+            return
+        filename = BACKGROUND_MUSIC.get(track_id)
+        if filename is None:
+            pygame.mixer.music.stop()
+            return
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "Sound",
+            unicodedata.normalize("NFD", filename),
+        )
+        if not os.path.isfile(path):
+            if track_id not in _failed_music_tracks:
+                print(f"[배경 음악 파일 없음] {filename}")
+                _failed_music_tracks.add(track_id)
+            pygame.mixer.music.stop()
+            return
+        pygame.mixer.music.stop()
+        pygame.mixer.music.load(path)
+        pygame.mixer.music.set_volume(settings["sound_volume"] * MUSIC_VOLUME_SCALE)
+        pygame.mixer.music.play(-1)
+    except (pygame.error, OSError) as error:
+        if track_id not in _failed_music_tracks:
+            print(f"[배경 음악 재생 실패] {track_id}: {error}")
+            _failed_music_tracks.add(track_id)
+
+
+def update_background_music(screen_state):
+    if screen_state == "FlagdownPickView":
+        track_id = "flagdown_pick"
+    elif screen_state in ("GameView", "PracticeView"):
+        track_id = "battle"
+    elif screen_state in (
+        "MainView", "ModeSelectView", "NameInputView", "LoadingView",
+        "SettingsView", "ExitConfirmView", "Victory", "Draw", "GameOver",
+    ):
+        track_id = "title"
+    else:
+        track_id = None
+    set_background_music(track_id)
+
+
 def set_effect_volume(volume):
     """로드된 효과음과 현재 재생 중인 채널에 음량을 즉시 반영합니다."""
     for sound in _loaded_sounds:
@@ -219,3 +276,7 @@ def set_effect_volume(volume):
             sound.set_volume(volume * _sound_volume_scales.get(id(sound), 1.0))
         except pygame.error as error:
             print(f"[사운드 음량 변경 실패]: {error}")
+    try:
+        pygame.mixer.music.set_volume(volume * MUSIC_VOLUME_SCALE)
+    except pygame.error:
+        pass

@@ -6,6 +6,8 @@ from FontAssets import get_game_font
 from Settings import key_label, settings
 from Config import (
     REVERSE_SKILL_NAME, REVERSE_DURATION_MS, REVERSE_COOLDOWN_MS,
+    BOMB_DAMAGE, BOMB_RADIUS, MINE_DAMAGE, MINE_BLAST_RADIUS,
+    MINE_TRIGGER_DELAY_MS,
     QUICK_SLOT_SIZE,
     QUICK_SLOT_GAP_X,
     QUICK_SLOT_START_X,
@@ -89,7 +91,7 @@ class Skill:
 
 
 SKILL_BOOK = {
-    "폭탄받아라!": Skill("폭탄받아라!", RED, "폭탄을 던졌습니다!", 15, "폭탄을 던져 광범위 공격"),
+    "폭탄받아라!": Skill("폭탄받아라!", RED, "폭탄을 던졌습니다!", BOMB_DAMAGE, f"폭발 반경 {BOMB_RADIUS}, 피해 {BOMB_DAMAGE}"),
     "매의 눈": Skill("매의 눈", (120, 220, 255), "최대 거리까지 시야가 넓어집니다!", 0, "3초간 360도 최대 사거리 시야로 플레이어 확인"),
     "와드": Skill("와드", (120, 240, 255), "와드를 설치했습니다!", 0, "설치한 위치의 시야를 밝힘"),
     "영혼탄환": Skill("영혼탄환", (125, 225, 255), "조준한 방향으로 영혼탄환을 발사합니다. 적중 위치에 분신을 소환합니다.", 25, "영혼탄환 적중 위치에 체력 100 분신을 소환. 분신 피격 피해를 30% 연결된 적에게 전달"),
@@ -104,7 +106,7 @@ SKILL_BOOK = {
     "텔포": Skill("텔포", (180, 255, 180), "일반전: 석상을 설치해 이동합니다. 데스매치: 벽을 통과해 조준 지점으로 즉시 이동합니다.", 0, "일반전은 설치/재사용, 데스매치는 벽을 통과하는 지정 위치 순간이동"),
     "기절탄": Skill("기절탄", (255, 245, 180), "맞은 플레이어를 2.5초 동안 기절시킵니다.", 10, "청록색 전기 탄환, 적중 시 2.5초 스턴"),
     "자폭": Skill("자폭", (255, 105, 75), "짧은 신관 후 넓은 범위에 큰 피해를 주고 자신도 사망합니다.", 180, "1초 후 반경 420 범위에 180 피해를 주며 자신은 반드시 사망"),
-    "지뢰": Skill("지뢰", (235, 190, 105), "작은 지뢰를 설치합니다. 적이 밟으면 0.6초간 점멸한 뒤 주변 반경 120 안에 5 피해를 줍니다.", 5, "밟히면 점멸 후 주변에 폭발 피해를 주는 소형 지뢰"),
+    "지뢰": Skill("지뢰", (235, 190, 105), f"작은 지뢰를 설치합니다. 적이 밟으면 {MINE_TRIGGER_DELAY_MS / 1000:g}초 후 폭발해 주변 반경 {MINE_BLAST_RADIUS} 안에 피해를 줍니다.", MINE_DAMAGE, f"폭발 반경 {MINE_BLAST_RADIUS}, 피해 {MINE_DAMAGE}"),
     "플레어건": Skill("플레어건", (255, 155, 75), "지정한 위치에 보급품을 부르는 플레어를 한 번 발사합니다.", 0, "사용하면 사라지는 일회성 보급 호출"),
 }
 
@@ -573,17 +575,38 @@ def draw_skill_tooltip(surface, mouse_pos, skill_name, extra_lines=()):
         return
     skill = SKILL_BOOK[skill_name]
     font = get_small_font()
-    lines = [f"{skill.name}", f"공격력: {skill.Power}", skill.Ability, *extra_lines]
-    rendered = [font.render(line, True, WHITE) for line in lines]
-    padding = 10
+    max_text_width = min(340, SCREEN_WIDTH - 40)
+    lines = [skill.name, f"공격력  {skill.Power}", skill.Ability, *extra_lines]
+    wrapped_lines = []
+    for line in lines:
+        words = str(line).split()
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            if current and font.size(candidate)[0] > max_text_width:
+                wrapped_lines.append(current)
+                current = word
+            else:
+                current = candidate
+        wrapped_lines.append(current)
+    rendered = [
+        font.render(line, True, (248, 250, 255) if index == 0 else (202, 215, 230))
+        for index, line in enumerate(wrapped_lines)
+    ]
+    padding = 12
     width = max(text.get_width() for text in rendered) + padding * 2
-    height = sum(text.get_height() for text in rendered) + padding * 2 + 5
-    x = min(mouse_pos[0] + 20, SCREEN_WIDTH - width - 10)
-    y = min(mouse_pos[1] - 10, SCREEN_HEIGHT - height - 10)
+    height = sum(text.get_height() for text in rendered) + padding * 2 + 4 * max(0, len(rendered) - 1)
+    x = min(mouse_pos[0] + 18, SCREEN_WIDTH - width - 10)
+    y = min(mouse_pos[1] + 18, SCREEN_HEIGHT - height - 10)
+    y = max(10, y)
     rect = pygame.Rect(x, y, width, height)
-    pygame.draw.rect(surface, (20, 20, 40), rect, border_radius=5)
-    pygame.draw.rect(surface, skill.color, rect, 2, border_radius=5)
+    shadow = rect.move(3, 4)
+    pygame.draw.rect(surface, (0, 0, 0, 150), shadow, border_radius=9)
+    pygame.draw.rect(surface, (17, 24, 38), rect, border_radius=9)
+    pygame.draw.rect(surface, (*skill.color[:3], 70), rect.inflate(-4, -4), 1, border_radius=7)
+    pygame.draw.rect(surface, skill.color, rect, 2, border_radius=9)
     offset = y + padding
     for text in rendered:
-        surface.blit(text, (x + padding, offset))
-        offset += text.get_height() + 3
+        text_rect = text.get_rect(midleft=(x + padding, offset + text.get_height() // 2))
+        surface.blit(text, text_rect)
+        offset += text.get_height() + 4

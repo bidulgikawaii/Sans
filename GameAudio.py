@@ -265,7 +265,7 @@ def update_background_music(screen_state):
     elif screen_state in ("GameView", "PracticeView"):
         track_id = "battle"
     elif screen_state in (
-        "MainView", "ModeSelectView", "NameInputView", "LoadingView",
+        "MainView", "AchievementView", "ModeSelectView", "NameInputView", "LoadingView",
         "SettingsView", "ExitConfirmView", "Victory", "Draw", "GameOver",
     ):
         track_id = "title"

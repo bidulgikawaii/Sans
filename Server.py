@@ -101,6 +101,7 @@ from FlagdownRewards import (
     update_flagdown_skill_rewards,
 )
 from FlagdownRounds import (
+    accept_flagdown_skill_loadout,
     begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
@@ -805,19 +806,13 @@ def handle_client(conn, player_id):
                             if flagdown_series["phase"] == "pick":
                                 raw_loadout = client_data.get("skill_loadout")
                                 if isinstance(raw_loadout, dict):
-                                    accepted_loadout = {}
-                                    for slot_name in ("Q", "E", "T"):
-                                        skill_name = raw_loadout.get(slot_name)
-                                        if (
-                                            skill_name in FLAGDOWN_SKILL_NAMES
-                                            and skill_name not in flagdown_series[
-                                                "banned_skills"
-                                            ].get(player_id, set())
-                                            and skill_name not in accepted_loadout.values()
-                                        ):
-                                            accepted_loadout[slot_name] = skill_name
                                     flagdown_series["skill_loadouts"][player_id] = (
-                                        accepted_loadout
+                                        accept_flagdown_skill_loadout(
+                                            raw_loadout,
+                                            flagdown_series["banned_skills"].get(
+                                                player_id, set()
+                                            ),
+                                        )
                                     )
                                 pick_expired = expire_flagdown_pick(
                                     flagdown_series,
@@ -1866,18 +1861,14 @@ def handle_client(conn, player_id):
             ):
                 raw_loadout = client_data.get("skill_loadout", {})
                 if isinstance(raw_loadout, dict):
-                    accepted_loadout = {}
-                    for slot in ("Q", "E", "T"):
-                        skill = raw_loadout.get(slot)
-                        if (
-                            skill in FLAGDOWN_SKILL_NAMES
-                            and skill not in flagdown_series["banned_skills"].get(
+                    flagdown_series["skill_loadouts"][player_id] = (
+                        accept_flagdown_skill_loadout(
+                            raw_loadout,
+                            flagdown_series["banned_skills"].get(
                                 player_id, set()
-                            )
-                            and skill not in accepted_loadout.values()
-                        ):
-                            accepted_loadout[slot] = skill
-                    flagdown_series["skill_loadouts"][player_id] = accepted_loadout
+                            ),
+                        )
+                    )
             zone_elapsed_ms = (
                 lobby_state.get("elapsed_ms", 0)
                 if lobby.zone_enabled_for(player_id)

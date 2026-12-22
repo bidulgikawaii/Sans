@@ -42,6 +42,7 @@ from Settings import (
     get_key,
     key_label,
     key_bindings,
+    reset_settings,
     save_settings,
     settings,
 )
@@ -368,8 +369,18 @@ def _draw_melee_weapon(surface, image, center, angle, zoom, weapon_id=None):
     )
     display_scale = min(max_display_scale, display_world_size / max(1, source_size))
     display_size = (
-        max(1, round(image.get_width() * zoom * display_scale)),
-        max(1, round(image.get_height() * zoom * display_scale)),
+        max(1, round(
+            image.get_width()
+            * zoom
+            * display_scale
+            * (1.25 if enlarged_melee else 1.0)
+        )),
+        max(1, round(
+            image.get_height()
+            * zoom
+            * display_scale
+            * (1.25 if enlarged_melee else 1.0)
+        )),
     )
     scaled_image = _scale_cached(image, display_size)
     flipped_image = pygame.transform.flip(scaled_image, True, False)
@@ -1582,6 +1593,13 @@ def SettingsView():
             if buttons["back"].collidepoint(event.pos):
                 settings_key_waiting = None
                 ScreenState = "MainView"
+            elif buttons["reset"].collidepoint(event.pos):
+                reset_settings()
+                settings_key_waiting = None
+                key_conflict_notice_until = 0
+                refresh_skill_inventory()
+                set_effect_volume(settings["sound_volume"])
+                update_background_music(ScreenState)
             elif buttons["sensitivity"].collidepoint(event.pos):
                 update_sensitivity(event.pos[0])
                 save_settings()
@@ -5138,6 +5156,14 @@ def handle_settings_overlay_event(event):
             settings_key_waiting = None
             settings_dragging = None
             save_settings()
+        elif buttons["reset"].collidepoint(event.pos):
+            reset_settings()
+            settings_key_waiting = None
+            settings_dragging = None
+            key_conflict_notice_until = 0
+            refresh_skill_inventory()
+            set_effect_volume(settings["sound_volume"])
+            update_background_music(ScreenState)
         elif buttons["sensitivity"].collidepoint(event.pos):
             settings_dragging = "sensitivity"
             track = buttons["sensitivity"]

@@ -52,7 +52,7 @@ RESERVED_KEYS = {
 SETTINGS_PATH = Path(__file__).resolve().with_name("settings.json")
 MOUSE_SENSITIVITY_MIN = 0.1
 MOUSE_SENSITIVITY_MAX = 6.0
-settings = {
+DEFAULT_SETTINGS = {
     "mouse_sensitivity": 1.0,
     "sound_volume": 0.7,
     "music_enabled": True,
@@ -60,6 +60,7 @@ settings = {
     "show_sound_zones": True,
     "show_aim_ray": True,
 }
+settings = DEFAULT_SETTINGS.copy()
 key_bindings = DEFAULT_KEY_BINDINGS.copy()
 
 
@@ -107,6 +108,15 @@ def save_settings():
         json.dumps(data, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+
+def reset_settings():
+    """Restore all options and key bindings, then save the defaults."""
+    settings.clear()
+    settings.update(DEFAULT_SETTINGS)
+    key_bindings.clear()
+    key_bindings.update(DEFAULT_KEY_BINDINGS)
+    save_settings()
 
 
 def get_key(action):

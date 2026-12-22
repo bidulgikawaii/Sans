@@ -132,6 +132,23 @@ def flagdown_pick_remaining_ms(series, now):
     return max(0, FLAGDOWN_PICK_DURATION_MS - elapsed_ms)
 
 
+def accept_flagdown_skill_loadout(raw_loadout, banned_skills):
+    """Keep only unique, registered skills the player may still pick."""
+    if not isinstance(raw_loadout, dict):
+        return {}
+    banned_skills = set(banned_skills or ())
+    accepted = {}
+    for slot_name in ("Q", "E", "T"):
+        skill_name = raw_loadout.get(slot_name)
+        if (
+            skill_name in FLAGDOWN_SKILL_NAMES
+            and skill_name not in banned_skills
+            and skill_name not in accepted.values()
+        ):
+            accepted[slot_name] = skill_name
+    return accepted
+
+
 def expire_flagdown_pick(series, active_ids, now, rng=None):
     if flagdown_pick_remaining_ms(series, now) > 0:
         return False
@@ -140,13 +157,7 @@ def expire_flagdown_pick(series, active_ids, now, rng=None):
     for player_id in active_ids:
         banned = series.setdefault("banned_skills", {}).get(player_id, set())
         loadout = series.setdefault("skill_loadouts", {}).setdefault(player_id, {})
-        completed = {
-            slot_name: skill_name
-            for slot_name, skill_name in loadout.items()
-            if slot_name in ("Q", "E", "T")
-            and skill_name in FLAGDOWN_SKILL_NAMES
-            and skill_name not in banned
-        }
+        completed = accept_flagdown_skill_loadout(loadout, banned)
         selected = set(completed.values())
         remaining = [
             skill_name

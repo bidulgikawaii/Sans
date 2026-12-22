@@ -30,7 +30,8 @@ class FlareSupplyTests(unittest.TestCase):
         rewards = select_deathmatch_supply_batch(3, rng=AlwaysSkill())
 
         self.assertEqual(rewards.count("skill"), 1)
-        self.assertEqual(rewards.count("heal"), 2)
+        self.assertEqual(rewards.count("flare_ammo"), 2)
+        self.assertNotIn("heal", rewards)
 
     def test_deathmatch_uses_unique_rewards_below_three_percent(self):
         rewards = select_flare_supply_reward_types(
@@ -38,7 +39,8 @@ class FlareSupplyTests(unittest.TestCase):
         )
         self.assertEqual(rewards, DEATHMATCH_FLARE_UNIQUE_SUPPLY_TYPES)
         self.assertEqual(rewards.count("special_weapon"), 1)
-        self.assertEqual(rewards.count("heal"), 2)
+        self.assertEqual(rewards.count("flare_ammo"), 2)
+        self.assertNotIn("heal", rewards)
 
     def test_deathmatch_uses_normal_rewards_at_three_percent_boundary(self):
         rewards = select_flare_supply_reward_types(

@@ -336,6 +336,13 @@ class MainScreenRenderer:
         )
         self.surface.blit(back_text, back_text.get_rect(center=back_rect.center))
         buttons["back"] = back_rect
+        reset_rect = pygame.Rect(0, 0, 190, 60)
+        reset_rect.center = (self.screen_width // 2 - 330, self.screen_height - 70)
+        pygame.draw.rect(self.surface, (20, 30, 48), reset_rect, border_radius=6)
+        pygame.draw.rect(self.surface, (160, 185, 205), reset_rect, 2, border_radius=6)
+        reset_text = self.font.render("기본값 복원", True, (220, 230, 240))
+        self.surface.blit(reset_text, reset_text.get_rect(center=reset_rect.center))
+        buttons["reset"] = reset_rect
         if notice:
             notice_rect = pygame.Rect(
                 0, 0, min(560, self.screen_width - 40), 76

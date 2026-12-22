@@ -4,8 +4,10 @@ from Config import (
     FLAGDOWN_PICK_DURATION_MS,
     FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_ROUND_DURATION_MS,
+    FLAGDOWN_SKILL_NAMES,
 )
 from FlagdownRounds import (
+    accept_flagdown_skill_loadout,
     begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
@@ -18,6 +20,22 @@ from FlagdownRounds import (
 
 
 class FlagdownRoundTests(unittest.TestCase):
+    def test_server_loadout_filter_rejects_banned_and_duplicate_skills(self):
+        banned_skill = FLAGDOWN_SKILL_NAMES[0]
+        available_skill = FLAGDOWN_SKILL_NAMES[1]
+        self.assertEqual(
+            accept_flagdown_skill_loadout(
+                {
+                    "Q": banned_skill,
+                    "E": available_skill,
+                    "T": available_skill,
+                    "X": FLAGDOWN_SKILL_NAMES[2],
+                },
+                {banned_skill},
+            ),
+            {"E": available_skill},
+        )
+
     def test_round_duration_and_loading_pick_flow(self):
         series = new_flagdown_series(10.0, ("blue", "red"))
         self.assertEqual(series["round_duration_ms"], FLAGDOWN_ROUND_DURATION_MS)
@@ -130,8 +148,6 @@ class FlagdownRoundTests(unittest.TestCase):
 
     def test_auto_selected_skills_are_banned_and_rejected_next_round(self):
         import random
-
-        from Config import FLAGDOWN_SKILL_NAMES
 
         series = new_flagdown_series(0.0, ("blue", "red"))
         timeout = FLAGDOWN_PICK_DURATION_MS / 1000

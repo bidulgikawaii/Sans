@@ -21,7 +21,7 @@ missing module named _posixsubprocess - imported by subprocess (conditional), mu
 missing module named fcntl - imported by pathlib._os (optional), subprocess (optional)
 excluded module named _frozen_importlib - imported by importlib (optional), zipimport (top-level), importlib.abc (optional)
 missing module named _frozen_importlib_external - imported by importlib._bootstrap (delayed), importlib (optional), zipimport (top-level), importlib.abc (optional)
-missing module named posix - imported by importlib._bootstrap_external (conditional), posixpath (optional), pathlib._os (optional), shutil (conditional), os (conditional, optional), _pyrepl.trace (conditional)
+missing module named posix - imported by os (conditional, optional), posixpath (optional), importlib._bootstrap_external (conditional), pathlib._os (optional), shutil (conditional), _pyrepl.trace (conditional)
 missing module named resource - imported by posix (top-level)
 missing module named _posixshmem - imported by multiprocessing.resource_tracker (conditional), multiprocessing.shared_memory (conditional)
 missing module named multiprocessing.BufferTooShort - imported by multiprocessing (top-level), multiprocessing.connection (top-level)

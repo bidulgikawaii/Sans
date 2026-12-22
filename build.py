@@ -20,9 +20,9 @@ from NetworkConfig import ONLINE_FILE, read_online_profile
 ROOT = Path(__file__).resolve().parent
 DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
-APP_NAME = "TheBattles"
-LEADERBOARD_NAME = "TheBattlesLeaderboard"
-SERVER_NAME = "TheBattlesServer"
+APP_NAME = "TEMU"
+LEADERBOARD_NAME = "TEMU_Leaderboard"
+SERVER_NAME = "TEMU_Server"
 DATA_DIRECTORIES = ("Image", "Font", "Sound")
 
 

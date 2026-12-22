@@ -145,6 +145,8 @@ from NetworkClient import (
 )
 
 ION_CANNON_SOURCE_RATIO = 0.20
+# The final firing frame's visible beam reaches 75.9% of the canvas past its source.
+ION_CANNON_EFFECT_END_RATIO = 0.759
 
 
 admin_panel = AdminPanel()
@@ -4614,11 +4616,7 @@ def _plasma_beam_render_width(beam, zoom):
         math.hypot(end[0] - start[0], end[1] - start[1]),
         max(0, min(edge_distances)) if edge_distances else 0,
     )
-    source_ratio = min(0.95, max(0.0, ION_CANNON_SOURCE_RATIO))
-    return min(
-        max(1, round(visible_length / max(0.05, 1.0 - source_ratio))),
-        round(math.hypot(ScreenX, ScreenY) * 1.25),
-    )
+    return max(1, math.ceil(visible_length / ION_CANNON_EFFECT_END_RATIO) + 2)
 
 
 def _prepare_plasma_beam_frames(beam):

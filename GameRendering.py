@@ -1099,6 +1099,14 @@ def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now, *, 
     x = round((supply["x"] - camera_x) * zoom)
     y = round((supply["y"] - camera_y) * zoom)
     color = colors[supply["type"]]
+    if supply["type"] == "special_weapon":
+        pulse = 28 + round(7 * math.sin(now * 0.009))
+        pygame.draw.line(
+            surface, (255, 224, 105), (x, y - round(92 * zoom)),
+            (x, y - round(16 * zoom)), max(2, round(3 * zoom)),
+        )
+        pygame.draw.circle(surface, (255, 225, 105), (x, y), max(20, round(pulse * zoom)), 2)
+        pygame.draw.circle(surface, (255, 248, 190), (x, y), max(12, round(pulse * 0.55 * zoom)), 1)
     warning_until = supply.get("warning_until", 0)
     if now < warning_until:
         pulse = 22 + round(8 * math.sin(now * 0.012))
@@ -1134,7 +1142,7 @@ def draw_supply_drop(surface, supply, camera_x, camera_y, zoom, colors, now, *, 
     pygame.draw.rect(surface, color, box, 3, border_radius=4)
     pygame.draw.line(surface, color, (box.left, box.centery), (box.right, box.centery), 2)
     labels = {
-        "special_weapon": "3",
+        "special_weapon": "★",
         "flare_ammo": "+10",
         "flare_skill": "S",
         "skill": "S",

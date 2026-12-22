@@ -177,12 +177,19 @@ def begin_next_flagdown_pick(series, now=None):
 
 
 def carry_forward_used_flagdown_skills(series):
-    player_ids = set(series.get("used_skills", {})) | set(
-        series.get("auto_selected_skills", {})
+    player_ids = (
+        set(series.get("used_skills", {}))
+        | set(series.get("auto_selected_skills", {}))
+        | set(series.get("skill_loadouts", {}))
     )
     for player_id in player_ids:
+        picked_skills = {
+            skill
+            for skill in series.get("skill_loadouts", {}).get(player_id, {}).values()
+            if skill in FLAGDOWN_SKILL_NAMES
+        }
         series.setdefault("banned_skills", {}).setdefault(player_id, set()).update(
-            series.get("used_skills", {}).get(player_id, set())
+            series.get("used_skills", {}).get(player_id, set()) | picked_skills
         )
         series["banned_skills"][player_id].update(
             series.get("auto_selected_skills", {}).get(player_id, set())

@@ -27,7 +27,6 @@ from Config import (
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
     FLAGDOWN_MAP_HEIGHT_TILES,
-    FLAGDOWN_BASE_DEPTH_TILES,
     FLAGDOWN_RESPAWN_MS,
     MINE_ARM_DELAY_MS,
     MINE_BLAST_RADIUS,
@@ -292,14 +291,18 @@ def reset_flagdown_round(events, series, now):
         if previous_winner in (0, 1):
             losing_team = 1 - previous_winner
             if losing_team == 1:
-                min_x, max_x = FLAGDOWN_BASE_DEPTH_TILES + 1, center_tile - 2
+                min_x, max_x = center_tile - 18, center_tile - 8
             else:
-                min_x, max_x = center_tile + 1, map_width - FLAGDOWN_BASE_DEPTH_TILES - 3
+                min_x, max_x = center_tile + 8, center_tile + 18
         else:
             min_x, max_x = center_tile - 5, center_tile + 5
         spawn_tile = match_terrain(GAME_MODE_FLAGDOWN).find_safe_spawn(
             min_x, max_x, 2, map_height - 3, rng=random.SystemRandom()
         )
+        if spawn_tile is None:
+            spawn_tile = match_terrain(GAME_MODE_FLAGDOWN).find_safe_spawn(
+                2, map_width - 3, 2, map_height - 3, rng=random.SystemRandom()
+            )
         if spawn_tile:
             tile_x, tile_y = spawn_tile
             drop_id = events["next_supply_drop_id"]

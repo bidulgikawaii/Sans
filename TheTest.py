@@ -1129,18 +1129,27 @@ def apply_flagdown_skill_reward(reward):
     particles.ring(center_x, center_y, color, count=28, radius=58, lifetime=700, size=5)
 
 
+def get_healing_cooldown_remaining_ms(now=None):
+    if now is None:
+        now = pygame.time.get_ticks()
+    return max(
+        0,
+        last_healing_item_used_at + HEAL_ITEM_COOLDOWN_MS - now,
+    )
+
+
 def use_healing_item():
     global healing_item_count, heal_token, pending_heal_amount, system_message
     global last_healing_item_used_at
     now = pygame.time.get_ticks()
-    cooldown_remaining = HEAL_ITEM_COOLDOWN_MS - (now - last_healing_item_used_at)
+    cooldown_remaining = get_healing_cooldown_remaining_ms(now)
     if cooldown_remaining > 0:
         system_message = f"회복 아이템 대기 중: {cooldown_remaining / 1000:.1f}초"
         return
     if my_player.Hp <= 0:
         system_message = "부활할 때까지 회복 아이템을 사용할 수 없습니다."
         return
-    if healing_item_count <= 0:
+    if not HEAL_ITEMS_UNLIMITED and healing_item_count <= 0:
         system_message = "보유한 회복 아이템이 없습니다."
         return
     missing_health = my_player.MaxHp - my_player.Hp - pending_heal_amount
@@ -1148,7 +1157,8 @@ def use_healing_item():
         system_message = "회복 대기량을 포함하면 체력이 가득 찹니다."
         return
     heal_amount = min(SUPPLY_HEAL_AMOUNT, missing_health)
-    healing_item_count -= 1
+    if not HEAL_ITEMS_UNLIMITED:
+        healing_item_count -= 1
     last_healing_item_used_at = now
     heal_token += 1
     pending_heal_amount += heal_amount
@@ -2685,9 +2695,14 @@ def FlagdownRoundResultView():
         (240, 240, 235),
     )
     display.blit(round_score, round_score.get_rect(center=(ScreenX // 2, result_panel.bottom - 24)))
-    removed_skills = own_snapshot.get("flagdown_round_used_skills", [])
-    removed_text = "이번 라운드 사용으로 제외: " + (
-        " · ".join(removed_skills) if removed_skills else "사용한 스킬 없음"
+    removed_skills = set(own_snapshot.get("flagdown_round_used_skills", []))
+    removed_skills.update(
+        skill
+        for skill in own_snapshot.get("skill_loadout", {}).values()
+        if skill in FLAGDOWN_SKILL_NAMES
+    )
+    removed_text = "이번 라운드 선택 스킬 제외: " + (
+        " · ".join(sorted(removed_skills)) if removed_skills else "선택한 스킬 없음"
     )
     removed_surface = KillFeedFont.render(removed_text[:100], True, (255, 205, 155))
     display.blit(
@@ -2695,7 +2710,10 @@ def FlagdownRoundResultView():
         removed_surface.get_rect(center=(ScreenX // 2, result_panel.bottom + 20)),
     )
     remaining = "다음 라운드에 사용할 수 있는 스킬: " + (
-        " · ".join(skill for skill in FLAGDOWN_SKILL_NAMES if skill in owned_skills)
+        " · ".join(
+            skill for skill in FLAGDOWN_SKILL_NAMES
+            if skill in owned_skills and skill not in flagdown_banned_skills
+        )
         or "없음"
     )
     remaining_surface = KillFeedFont.render(remaining[:100], True, (205, 225, 235))
@@ -9143,17 +9161,15 @@ def GameFrame(practice_mode: bool = False):
         240,
         SKILL_PANEL_SIZE[1],
     )
-    healing_count_text = HealingHudFont.render(
-        f"x {healing_item_count}", True, (175, 255, 190)
+    healing_count_text = KillFeedFont.render(
+        f"{'∞' if HEAL_ITEMS_UNLIMITED else f'x {healing_item_count}'}",
+        True,
+        (175, 255, 190),
     )
     healing_key_text = HealingHudFont.render(
         f"[{key_label('use_healing')}] \uc0ac\uc6a9", True, (225, 240, 225)
     )
-    heal_cooldown_remaining = max(
-        0,
-        HEAL_ITEM_COOLDOWN_MS
-        - (pygame.time.get_ticks() - last_healing_item_used_at),
-    )
+    heal_cooldown_remaining = get_healing_cooldown_remaining_ms()
     healing_cooldown_label = (
         f"쿨타임 {heal_cooldown_remaining / 1000:.1f}초"
         if heal_cooldown_remaining > 0

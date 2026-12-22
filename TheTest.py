@@ -2099,17 +2099,21 @@ def _local_snapshot():
 
 
 def _request_flagdown_series_snapshot(request_fields):
+    """서버의 플래그다운 선택·라운드 상태를 요청하고 로컬 스냅샷을 갱신합니다."""
     global server_players
     try:
+        # 선택 단계 상태와 현재 로드아웃을 포함해 서버 스냅샷을 요청합니다.
         network.client.sendall(protocol.dumps({
             "type": "spectator_snapshot",
             **request_fields,
         }))
+        # 서버 응답을 딕셔너리로 읽고 참가자별 데이터 구조를 확인합니다.
         response = _load_network_dict(network.client.recv(NETWORK_BUFFER_SIZE))
         if not isinstance(response.get(network.player_id), dict) or not all(
             isinstance(player, dict) for player in response.values()
         ):
             raise ValueError("플래그다운 참가자 정보가 없습니다.")
+        # 최신 참가자 스냅샷을 UI와 관리자 패널에서 함께 사용합니다.
         server_players = response
         own = _local_snapshot()
         admin_panel.sync(own, pygame.time.get_ticks())
@@ -2122,17 +2126,21 @@ def _request_flagdown_series_snapshot(request_fields):
         ValueError,
         OverflowError,
     ) as error:
+        # 통신 실패 시 연결 복구를 시작하고 화면 갱신을 중단합니다.
         print(f"플래그다운 라운드 동기화 오류: {error}")
         _recover_match_connection()
         return None
 
 
 def _sync_flagdown_skill_bans(snapshot):
+    """서버에서 받은 밴 스킬을 로컬 인벤토리와 슬롯에 적용합니다."""
     global flagdown_round_number, flagdown_phase
     global flagdown_banned_skills, flagdown_round_used_skills
     global server_players
+    # 라운드 번호와 진행 단계를 서버의 권위 있는 값으로 맞춥니다.
     flagdown_round_number = max(1, int(snapshot.get("flagdown_round_number", 1)))
     flagdown_phase = snapshot.get("flagdown_phase", "active")
+    # 밴 목록과 이번 라운드 사용 목록을 각각 서버 응답으로 교체합니다.
     for key, target in (
         ("flagdown_banned_skills", flagdown_banned_skills),
         ("flagdown_round_used_skills", flagdown_round_used_skills),
@@ -2140,7 +2148,9 @@ def _sync_flagdown_skill_bans(snapshot):
         skills = snapshot.get(key, [])
         if isinstance(skills, list):
             target.clear()
+            # 등록된 스킬만 클라이언트 상태에 반영합니다.
             target.update(skill for skill in skills if skill in FLAGDOWN_SKILL_NAMES)
+    # 밴된 스킬은 보유 인벤토리와 빠른 슬롯, 현재 선택에서 제거합니다.
     for skill_name in flagdown_banned_skills:
         remove_skill_from_inventory(skill_name)
     for slot in quick_slots:
@@ -2151,10 +2161,13 @@ def _sync_flagdown_skill_bans(snapshot):
 
 
 def _get_flagdown_pick_card_background(size):
+    """선택 카드에 사용할 크기별 타일 배경을 캐시해 반환합니다."""
+    # 같은 크기의 카드 배경은 캐시를 재사용합니다.
     background = flagdown_pick_card_backgrounds.get(size)
     if background is not None:
         return background
 
+    # 바닥 타일을 반복 배치해 카드 배경을 만들고 둥근 음영을 씌웁니다.
     tile = IML.GetDirtTile()
     if tile is None:
         return None
@@ -2207,6 +2220,7 @@ def _clear_flagdown_round_visuals():
 
 
 def FlagdownPickView():
+    """플래그다운 스킬 선택, 서버 동기화, 슬롯 입력과 공개 화면을 처리합니다."""
     global flagdown_pick_drag
     global running, system_message
     global ScreenState, flagdown_pick_ready, flagdown_continue_requested
@@ -2214,19 +2228,23 @@ def FlagdownPickView():
     global flagdown_pick_fade_surface, flagdown_pick_card_hover, flagdown_pick_scroll_y
     global game_start_banner_until, game_start_banner_started_at
     global game_start_banner_duration_ms, inventory_open
+    # 공개 단계와 게임 시작 전환 단계에서 입력을 제한하는 상태값입니다.
     is_transitioning_out = False
     transition_out_elapsed = 0
     if flagdown_pick_view_started_at is None:
+        # 선택 화면에 처음 진입하면 드래그, 호버, 스크롤 상태를 초기화합니다.
         flagdown_pick_drag = None
         flagdown_pick_view_started_at = pygame.time.get_ticks()
         flagdown_pick_card_hover.clear()
         flagdown_pick_scroll_y = 0
     inventory_open = False
+    # 현재 Q/E/T 슬롯 선택을 서버에 제출할 로드아웃으로 구성합니다.
     loadout = {
         slot.key_name: slot.assigned_skill
         for slot in quick_slots
         if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
     }
+    # 서버가 선택 결과와 금지 목록을 검증하고 최신 상태를 반환합니다.
     own_snapshot = _request_flagdown_series_snapshot({
         "skill_loadout": loadout,
         "flagdown_pick_ready": flagdown_pick_ready,
@@ -2234,8 +2252,10 @@ def FlagdownPickView():
     if own_snapshot is None:
         return
     if own_snapshot:
+        # 서버에서 확정한 밴 상태를 먼저 적용합니다.
         _sync_flagdown_skill_bans(own_snapshot)
         if flagdown_phase in ("reveal", "active"):
+            # 공개 또는 게임 시작 단계에서는 서버 확정 로드아웃을 슬롯에 표시합니다.
             server_loadout = own_snapshot.get("skill_loadout", {})
             if isinstance(server_loadout, dict):
                 for slot in quick_slots:
@@ -2245,6 +2265,7 @@ def FlagdownPickView():
                         if skill_name in FLAGDOWN_SKILL_NAMES
                         else None
                     )
+        # 시리즈가 무승부 또는 종료 상태라면 선택 화면 대신 결과 화면으로 이동합니다.
         if own_snapshot.get("match_draw"):
             flagdown_pick_view_started_at = None
             flagdown_pick_transition_out_started_at = None
@@ -2260,6 +2281,7 @@ def FlagdownPickView():
                 show_defeat()
             return
         if flagdown_phase == "active":
+            # 라운드 시작 전 짧은 전환을 거쳐 실제 게임 화면으로 이동합니다.
             if flagdown_pick_transition_out_started_at is None:
                 flagdown_pick_transition_out_started_at = pygame.time.get_ticks()
             transition_out_elapsed = max(
@@ -2336,6 +2358,7 @@ def FlagdownPickView():
     else:
         mouse_pos = pygame.mouse.get_pos()
         viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
+        # 보유 중이고 이전 라운드에서 밴되지 않은 스킬만 카드 목록에 넣습니다.
         selectable_skills = [
             skill_name
             for skill_name in FLAGDOWN_SKILL_NAMES
@@ -2351,6 +2374,7 @@ def FlagdownPickView():
         hovered_skill = None
         now = pygame.time.get_ticks()
         display.set_clip(viewport)
+        # 선택 가능 여부와 마우스 위치에 따라 카드의 아이콘·이름·슬롯 표시를 그립니다.
         for skill_name, card_rect in card_rects.items():
             is_available = (
                 skill_name in owned_skills
@@ -2442,6 +2466,7 @@ def FlagdownPickView():
                 pygame.Rect(scrollbar_rect.x, thumb_y, scrollbar_rect.width, thumb_height),
                 border_radius=3,
             )
+    # 드래그 중인 스킬을 Q/E/T 슬롯에 놓을 수 있도록 슬롯을 그립니다.
     dragging = flagdown_pick_drag and math.dist(mouse_pos, flagdown_pick_drag[1]) >= 5
     for slot in quick_slots:
         slot.update(pygame.mouse.get_pos())
@@ -2469,6 +2494,7 @@ def FlagdownPickView():
         selected_count = len(loadout)
         _, ready_rect = flagdown_pick_control_rects(ScreenX, ScreenY)
         can_ready = selected_count >= required_picks and required_picks > 0
+        # 로컬 화면의 선택 제한 시간을 표시하고, 시간이 끝나면 추가 조작을 막습니다.
         remaining_ms = flagdown_pick_remaining_ms(flagdown_pick_view_started_at, pygame.time.get_ticks())
         countdown_seconds = (remaining_ms + 999) // 1000
         countdown_color = (255, 221, 130) if countdown_seconds > 5 else (255, 130, 115)
@@ -2518,12 +2544,14 @@ def FlagdownPickView():
                      else get_small_font().render(name[:2], True, SKILL_BOOK[name].color))
             display.blit(image, image.get_rect(center=mouse_pos))
 
+    # 마우스 드래그, 클릭, 키보드 슬롯 지정, 준비 완료 입력을 처리합니다.
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
         elif event.type == pygame.WINDOWFOCUSLOST:
             flagdown_pick_drag = None
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            # 놓은 위치가 슬롯이고 드래그한 카드가 선택 가능하면 해당 슬롯에 배정합니다.
             if flagdown_pick_drag is None:
                 continue
             name, origin = flagdown_pick_drag
@@ -2535,6 +2563,7 @@ def FlagdownPickView():
                 flagdown_pick_ready = False
             clear_selected_skill()
         elif event.type == pygame.MOUSEWHEEL and not is_revealing and not is_transitioning_out:
+            # 선택 화면의 카드 목록을 마우스 휠로 스크롤합니다.
             viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
             selectable_count = len([
                 skill_name
@@ -2548,6 +2577,7 @@ def FlagdownPickView():
                 viewport.height,
             )
         elif event.type == pygame.KEYDOWN:
+            # Q/E/T 키로 선택 스킬을 슬롯에 배정하고 스페이스로 준비 상태를 바꿉니다.
             if event.key == pygame.K_ESCAPE:
                 flagdown_pick_drag = None
                 request_game_exit()
@@ -2571,6 +2601,7 @@ def FlagdownPickView():
                     elif skill_name:
                         system_message = "이미 다른 슬롯에 장착한 스킬입니다."
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            # 준비 버튼, 슬롯, 스킬 카드 순서로 클릭 대상을 판별합니다.
             if is_revealing or is_transitioning_out:
                 continue
             if ready_rect.collidepoint(event.pos):
@@ -2630,10 +2661,12 @@ def FlagdownPickView():
 
 
 def FlagdownRoundResultView():
+    """라운드 결과와 밴된 스킬을 표시하고 다음 선택 단계로 이동합니다."""
     global running
     global ScreenState, flagdown_continue_requested, flagdown_pick_ready
     global flagdown_pick_view_started_at, flagdown_pick_transition_out_started_at
     global flagdown_result_view_started_at
+    # 결과 화면 대기 시간과 서버의 다음 라운드 준비 요청을 갱신합니다.
     now = pygame.time.get_ticks()
     if flagdown_result_view_started_at is None:
         flagdown_result_view_started_at = now
@@ -2641,12 +2674,14 @@ def FlagdownRoundResultView():
     auto_remaining = flagdown_result_remaining_ms(flagdown_result_view_started_at, now)
     if auto_remaining == 0:
         flagdown_continue_requested = True
+    # 서버에 다음 라운드 진행 의사를 전달하고 시리즈 상태를 동기화합니다.
     own_snapshot = _request_flagdown_series_snapshot({
         "flagdown_continue": flagdown_continue_requested,
     })
     if own_snapshot is None:
         return
     if own_snapshot:
+        # 서버 밴 목록을 결과 화면에도 반영해 다음 선택 가능 목록을 정확히 표시합니다.
         _sync_flagdown_skill_bans(own_snapshot)
         if own_snapshot.get("match_draw"):
             show_draw()
@@ -2659,6 +2694,7 @@ def FlagdownRoundResultView():
                 show_defeat()
             return
         if own_snapshot.get("flagdown_phase") == "pick":
+            # 다음 선택 단계가 열리면 이전 슬롯 표시와 선택 상태를 초기화합니다.
             flagdown_continue_requested = False
             flagdown_pick_ready = False
             flagdown_pick_view_started_at = None
@@ -2722,6 +2758,7 @@ def FlagdownRoundResultView():
         (240, 240, 235),
     )
     display.blit(round_score, round_score.get_rect(center=(ScreenX // 2, result_panel.bottom - 24)))
+    # 이번 라운드에 사용했거나 선택했던 스킬을 결과 화면에 제외 대상으로 표시합니다.
     removed_skills = set(own_snapshot.get("flagdown_round_used_skills", []))
     removed_skills.update(
         skill
@@ -2736,6 +2773,7 @@ def FlagdownRoundResultView():
         removed_surface,
         removed_surface.get_rect(center=(ScreenX // 2, result_panel.bottom + 20)),
     )
+    # 다음 라운드에 다시 선택할 수 있는 보유 스킬 목록을 표시합니다.
     remaining = "다음 라운드에 사용할 수 있는 스킬: " + (
         " · ".join(
             skill for skill in FLAGDOWN_SKILL_NAMES
@@ -5942,7 +5980,8 @@ def GameFrame(practice_mode: bool = False):
         skill_name for skill_name in FLAGDOWN_SKILL_NAMES
         if skill_name in owned_skills
     ]
-    send_data["skill_loadout"] = {
+        # 매 프레임 현재 Q/E/T 로드아웃을 서버로 보내 선택 결과를 동기화합니다.
+        send_data["skill_loadout"] = {
         slot.key_name: slot.assigned_skill
         for slot in quick_slots
         if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
@@ -6627,6 +6666,7 @@ def GameFrame(practice_mode: bool = False):
                 )
                 match_elapsed_ms = int(own_snapshot.get("match_elapsed_ms", match_elapsed_ms))
                 if selected_game_mode == GAME_MODE_FLAGDOWN and not is_practice_mode:
+                    # 서버가 확정한 라운드 번호, 단계, 밴 목록을 클라이언트 상태에 반영합니다.
                     previous_round_number = flagdown_round_number
                     flagdown_round_number = max(
                         1,
@@ -6635,6 +6675,7 @@ def GameFrame(practice_mode: bool = False):
                     flagdown_phase = own_snapshot.get("flagdown_phase", "active")
                     reported_bans = own_snapshot.get("flagdown_banned_skills", [])
                     if isinstance(reported_bans, list):
+                        # 서버 목록으로 기존 밴 상태를 교체하고 등록된 스킬만 유지합니다.
                         flagdown_banned_skills.clear()
                         flagdown_banned_skills.update(
                             skill for skill in reported_bans
@@ -6644,14 +6685,17 @@ def GameFrame(practice_mode: bool = False):
                         "flagdown_round_used_skills", []
                     )
                     if isinstance(reported_used_skills, list):
+                        # 이번 라운드 사용 스킬 목록도 서버 응답으로 동기화합니다.
                         flagdown_round_used_skills.clear()
                         flagdown_round_used_skills.update(
                             skill for skill in reported_used_skills
                             if skill in FLAGDOWN_SKILL_NAMES
                         )
+                    # 밴된 스킬이 인벤토리에 다시 나타나지 않도록 제거합니다.
                     for banned_skill in flagdown_banned_skills:
                         remove_skill_from_inventory(banned_skill)
                     if flagdown_round_number != previous_round_number:
+                        # 새 라운드 시작 시 이전 라운드의 전투 상태를 초기화합니다.
                         third_weapon_id = None
                         for crate_weapon_id in SPECIAL_CRATE_WEAPONS:
                             weapon_state.reset_weapon_ammo(crate_weapon_id)

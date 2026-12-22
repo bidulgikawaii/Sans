@@ -1,16 +1,21 @@
-"""Server-side round and set progression for flagdown matches."""
+﻿"""Server-side round and set progression for flagdown matches."""
 
 import math
-import random
 from Config import (
     FLAGDOWN_MAX_ROUNDS,
-    FLAGDOWN_PICK_DURATION_MS,
-    FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_ROUND_DURATION_MS,
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SET_WINS_REQUIRED,
 )
-
+from FlagdownSkillSelection import (
+    accept_flagdown_skill_loadout,
+    begin_flagdown_pick_reveal,
+    begin_next_flagdown_pick,
+    carry_forward_used_flagdown_skills,
+    expire_flagdown_pick,
+    flagdown_pick_remaining_ms,
+    flagdown_pick_reveal_remaining_ms,
+)
 
 def new_flagdown_series(started_at, player_ids=()):
     return {
@@ -105,119 +110,3 @@ def start_next_flagdown_round(series, now):
     series["used_skills"] = selected_skills
     return True
 
-
-def begin_flagdown_pick_reveal(series, now):
-    if series.get("phase") != "pick":
-        return False
-    series["phase"] = "reveal"
-    series["pick_reveal_started_at"] = now
-    return True
-
-
-def flagdown_pick_reveal_remaining_ms(series, now):
-    started_at = series.get("pick_reveal_started_at")
-    if series.get("phase") != "reveal" or started_at is None:
-        return 0
-    elapsed_ms = max(0, round((now - started_at) * 1000))
-    return max(0, FLAGDOWN_PICK_REVEAL_DURATION_MS - elapsed_ms)
-
-
-def flagdown_pick_remaining_ms(series, now):
-    if series.get("phase") != "pick":
-        return 0
-    started_at = series.get("pick_started_at")
-    if started_at is None:
-        return 0
-    elapsed_ms = max(0, round((now - started_at) * 1000))
-    return max(0, FLAGDOWN_PICK_DURATION_MS - elapsed_ms)
-
-
-def accept_flagdown_skill_loadout(raw_loadout, banned_skills):
-    """Keep only unique, registered skills the player may still pick."""
-    if not isinstance(raw_loadout, dict):
-        return {}
-    banned_skills = set(banned_skills or ())
-    accepted = {}
-    for slot_name in ("Q", "E", "T"):
-        skill_name = raw_loadout.get(slot_name)
-        if (
-            skill_name in FLAGDOWN_SKILL_NAMES
-            and skill_name not in banned_skills
-            and skill_name not in accepted.values()
-        ):
-            accepted[slot_name] = skill_name
-    return accepted
-
-
-def expire_flagdown_pick(series, active_ids, now, rng=None):
-    if flagdown_pick_remaining_ms(series, now) > 0:
-        return False
-
-    rng = rng or random.SystemRandom()
-    for player_id in active_ids:
-        banned = series.setdefault("banned_skills", {}).get(player_id, set())
-        loadout = series.setdefault("skill_loadouts", {}).setdefault(player_id, {})
-        completed = accept_flagdown_skill_loadout(loadout, banned)
-        selected = set(completed.values())
-        remaining = [
-            skill_name
-            for skill_name in FLAGDOWN_SKILL_NAMES
-            if skill_name not in banned and skill_name not in selected
-        ]
-        empty_slots = [
-            slot_name for slot_name in ("Q", "E", "T")
-            if slot_name not in completed
-        ]
-        auto_picks = rng.sample(remaining, min(len(empty_slots), len(remaining)))
-        for slot_name, skill_name in zip(empty_slots, auto_picks):
-            completed[slot_name] = skill_name
-        automatically_selected = set(completed.values()) - selected
-        if automatically_selected:
-            series.setdefault("auto_selected_skills", {}).setdefault(
-                player_id, set()
-            ).update(automatically_selected)
-        series["skill_loadouts"][player_id] = completed
-        if len(completed) >= min(3, len(set(FLAGDOWN_SKILL_NAMES) - banned)):
-            series.setdefault("pick_ready_players", set()).add(player_id)
-
-    series["pick_started_at"] = None
-    return begin_flagdown_pick_reveal(series, now)
-
-
-def begin_next_flagdown_pick(series, now=None):
-    if series.get("phase") != "result":
-        return False
-    carry_forward_used_flagdown_skills(series)
-    series["round_number"] += 1
-    series["round_duration_ms"] = FLAGDOWN_ROUND_DURATION_MS
-    series["phase"] = "pick"
-    series["round_started_at"] = None
-    series["pick_reveal_started_at"] = None
-    series["skill_loadouts"] = {}
-    series["auto_selected_skills"] = {
-        player_id: set() for player_id in series.get("auto_selected_skills", {})
-    }
-    series["pick_ready_players"].clear()
-    series["result_ready_players"].clear()
-    series["pick_started_at"] = now
-    return True
-
-
-def carry_forward_used_flagdown_skills(series):
-    player_ids = (
-        set(series.get("used_skills", {}))
-        | set(series.get("auto_selected_skills", {}))
-        | set(series.get("skill_loadouts", {}))
-    )
-    for player_id in player_ids:
-        picked_skills = {
-            skill
-            for skill in series.get("skill_loadouts", {}).get(player_id, {}).values()
-            if skill in FLAGDOWN_SKILL_NAMES
-        }
-        series.setdefault("banned_skills", {}).setdefault(player_id, set()).update(
-            series.get("used_skills", {}).get(player_id, set()) | picked_skills
-        )
-        series["banned_skills"][player_id].update(
-            series.get("auto_selected_skills", {}).get(player_id, set())
-        )

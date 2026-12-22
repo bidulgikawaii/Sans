@@ -1369,7 +1369,7 @@ def handle_client(conn, player_id):
                             continue
                         drop_type = request.get("type")
                         if drop_type not in (
-                            "heal", "skill", "special_weapon",
+                            "skill", "special_weapon",
                             "flare_ammo", "flare_skill",
                         ):
                             continue

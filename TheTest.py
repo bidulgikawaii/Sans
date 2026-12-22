@@ -845,6 +845,11 @@ def spawn_supply_drop(now):
     )
     if drop_count <= 0:
         return
+    if (
+        selected_game_mode != GAME_MODE_DEATHMATCH
+        and not SUPPLY_REWARD_TYPES
+    ):
+        return
     reward_types = (
         select_deathmatch_supply_batch(drop_count)
         if selected_game_mode == GAME_MODE_DEATHMATCH
@@ -1045,9 +1050,8 @@ def apply_supply_reward(reward_type, server_weapon_id=None):
         my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height()
     )
     if reward_type == "heal":
-        healing_item_count += 1
-        message = f"회복 아이템 획득: 보유 {healing_item_count}개"
-        color = (100, 255, 130)
+        message = "HP 보급은 비활성화되어 있습니다."
+        color = (180, 190, 200)
    
     elif reward_type == "flare_ammo":
         ammo_weapon_id = (
@@ -1067,9 +1071,8 @@ def apply_supply_reward(reward_type, server_weapon_id=None):
         )
         weapon_state.add_reserve_ammo(FLARE_SUPPLY_AMMO_PER_DROP, ammo_weapon_id)
         weapon_state.refill_magazine(ammo_weapon_id)
-        healing_item_count += 1
-        message = f"탄약 +{FLARE_SUPPLY_AMMO_PER_DROP}, 회복 아이템 획득"
-        color = (100, 255, 130)
+        message = f"탄약 보급품 획득: 예비 탄약 +{FLARE_SUPPLY_AMMO_PER_DROP}"
+        color = (255, 135, 65)
     elif reward_type == "skill":
         available_skills = [
             name for name in SKILL_BOOK
@@ -1081,9 +1084,8 @@ def apply_supply_reward(reward_type, server_weapon_id=None):
             message = f"스킬 보급품 획득: [{skill_name}]"
             color = (180, 120, 255)
         else:
-            healing_item_count += 1
-            message = "보급 가능한 스킬이 없어 회복 아이템을 획득했습니다."
-            color = (100, 255, 130)
+            message = "보급 가능한 스킬이 없습니다."
+            color = (200, 200, 220)
     elif reward_type == "special_weapon":
         weapon_id = (
             server_weapon_id
@@ -1112,9 +1114,8 @@ def apply_flagdown_skill_reward(reward):
         system_message = f"플래그다운 보급: [{skill_name}] 스킬 획득"
         color = (180, 120, 255)
     else:
-        healing_item_count += 1
-        system_message = "플래그다운 보급: 중복 스킬 대신 회복 아이템 획득"
-        color = (100, 255, 130)
+        system_message = "플래그다운 보급: 획득 가능한 새 스킬이 없습니다."
+        color = (200, 200, 220)
     flagdown_reward_notice = system_message
     flagdown_reward_notice_until = pygame.time.get_ticks() + 2600
     flagdown_reward_notice_image = GuiFont.render(
@@ -1595,6 +1596,9 @@ def SettingsView():
                 save_settings()
             elif buttons["sound_zones"].collidepoint(event.pos):
                 settings["show_sound_zones"] = not settings["show_sound_zones"]
+                save_settings()
+            elif buttons["aim_ray"].collidepoint(event.pos):
+                settings["show_aim_ray"] = not settings["show_aim_ray"]
                 save_settings()
             else:
                 settings_key_waiting = next(
@@ -2117,6 +2121,11 @@ def _sync_flagdown_skill_bans(snapshot):
             target.update(skill for skill in skills if skill in FLAGDOWN_SKILL_NAMES)
     for skill_name in flagdown_banned_skills:
         remove_skill_from_inventory(skill_name)
+    for slot in quick_slots:
+        if slot.assigned_skill in flagdown_banned_skills:
+            slot.assigned_skill = None
+    if get_selected_skill() in flagdown_banned_skills:
+        clear_selected_skill()
 
 
 def _get_flagdown_pick_card_background(size):
@@ -5059,6 +5068,11 @@ def fire_bullet():
             speed=config.bullet_speed,
             hold_ms=BULLET_MOVE_HOLD_MS if my_player.is_moving else 0,
         )
+        new_bullet.start_aim_correction(
+            target_world_x,
+            target_world_y,
+            BULLET_AIM_CORRECTION_MS,
+        )
         new_bullet.just_fired = True
         new_bullet.life_time = config.bullet_lifetime
         bullets.append(new_bullet)
@@ -5151,6 +5165,9 @@ def handle_settings_overlay_event(event):
             save_settings()
         elif buttons["sound_zones"].collidepoint(event.pos):
             settings["show_sound_zones"] = not settings["show_sound_zones"]
+            save_settings()
+        elif buttons["aim_ray"].collidepoint(event.pos):
+            settings["show_aim_ray"] = not settings["show_aim_ray"]
             save_settings()
         else:
             settings_key_waiting = next(
@@ -5910,6 +5927,19 @@ def GameFrame(practice_mode: bool = False):
             "stun_ms": bullet.stun_ms,
             "speed": STUN_BULLET_SPEED if bullet.stun_ms else weapon_state.config.bullet_speed,
             "hold_ms": bullet.launch_hold_ms,
+            **(
+                {
+                    "aim_correction": {
+                        "target_x": bullet.aim_correction_target_x,
+                        "target_y": bullet.aim_correction_target_y,
+                        "duration_ms": bullet.aim_correction_duration_ms,
+                    }
+                }
+                if bullet.aim_correction_duration_ms > 0
+                and bullet.aim_correction_target_x is not None
+                and bullet.aim_correction_target_y is not None
+                else {}
+            ),
             "client_bullet_token": getattr(
                 bullet, "client_bullet_token", None
             ),
@@ -7062,6 +7092,23 @@ def GameFrame(practice_mode: bool = False):
             bullet.aim_released = True
             bullet.just_fired = True
             continue
+        if (
+            bullet.owner_id == network.player_id
+            and bullet.aim_correction_remaining_ms > 0
+        ):
+            correction_mouse = get_aim_mouse_position(
+                AimCameraPosX, AimCameraPosY
+            )
+            (
+                bullet.aim_correction_target_x,
+                bullet.aim_correction_target_y,
+            ) = screen_to_world(
+                correction_mouse[0],
+                correction_mouse[1],
+                AimCameraPosX,
+                AimCameraPosY,
+                camera_zoom,
+            )
         bullet.update()
         if not bullet.is_active:
             if (
@@ -7451,6 +7498,26 @@ def GameFrame(practice_mode: bool = False):
             enemy_bullet.flight_start_time = (
                 enemy_bullet.spawn_time + enemy_bullet.launch_hold_ms / 1000
             )
+            aim_correction = bullet_info.get("aim_correction")
+            if isinstance(aim_correction, dict):
+                try:
+                    correction_target_x = float(aim_correction["target_x"])
+                    correction_target_y = float(aim_correction["target_y"])
+                    correction_duration_ms = max(
+                        0, min(500, int(aim_correction["duration_ms"]))
+                    )
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    pass
+                else:
+                    enemy_bullet.start_aim_correction(
+                        correction_target_x,
+                        correction_target_y,
+                        correction_duration_ms,
+                        elapsed_ms=max(
+                            0,
+                            bullet_age_ms - enemy_bullet.launch_hold_ms,
+                        ),
+                    )
             enemy_bullet.last_update_time = min(
                 time.monotonic(),
                 max(
@@ -8460,7 +8527,7 @@ def GameFrame(practice_mode: bool = False):
         )
 
     # 조준선은 로컬 화면에만 그리므로 다른 플레이어에게 동기화되지 않습니다.
-    if hud_visible:
+    if hud_visible and settings["show_aim_ray"]:
         draw_local_aim_ray(
             display,
             player_center_screen_x,

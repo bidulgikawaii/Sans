@@ -57,6 +57,7 @@ settings = {
     "sound_volume": 0.7,
     "owned_skills_only": False,
     "show_sound_zones": True,
+    "show_aim_ray": True,
 }
 key_bindings = DEFAULT_KEY_BINDINGS.copy()
 
@@ -81,6 +82,8 @@ def load_settings():
         settings["owned_skills_only"] = saved["owned_skills_only"]
     if isinstance(saved.get("show_sound_zones"), bool):
         settings["show_sound_zones"] = saved["show_sound_zones"]
+    if isinstance(saved.get("show_aim_ray"), bool):
+        settings["show_aim_ray"] = saved["show_aim_ray"]
 
     saved_bindings = saved.get("key_bindings", {})
     if isinstance(saved_bindings, dict):

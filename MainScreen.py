@@ -238,7 +238,7 @@ class MainScreenRenderer:
         pygame.draw.circle(self.surface, (255, 235, 170), (volume_knob_x, volume_slider.centery), 12)
         buttons["volume"] = volume_slider.inflate(24, 34)
 
-        toggle_width = (total_width - 14) // 2
+        toggle_width = (total_width - 28) // 3
         toggle_rect = pygame.Rect(first_x, option_y + 164, toggle_width, 62)
         pygame.draw.rect(self.surface, (20, 30, 48), toggle_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), toggle_rect, 2, border_radius=6)
@@ -277,6 +277,27 @@ class MainScreenRenderer:
             sound_zones_text.get_rect(center=sound_zones_button.center),
         )
         buttons["sound_zones"] = sound_zones_rect
+
+        aim_ray_rect = pygame.Rect(
+            first_x + (toggle_width + 14) * 2, option_y + 164, toggle_width, 62
+        )
+        pygame.draw.rect(self.surface, (20, 30, 48), aim_ray_rect, border_radius=6)
+        pygame.draw.rect(self.surface, (90, 120, 150), aim_ray_rect, 2, border_radius=6)
+        aim_ray_label = self.font.render("조준선 표시", True, (235, 240, 250))
+        self.surface.blit(
+            aim_ray_label,
+            aim_ray_label.get_rect(
+                midleft=(aim_ray_rect.x + 18, aim_ray_rect.centery)
+            ),
+        )
+        aim_ray_value = "켜짐" if settings["show_aim_ray"] else "꺼짐"
+        aim_ray_text = self.font.render(aim_ray_value, True, (255, 220, 120))
+        aim_ray_button = pygame.Rect(
+            aim_ray_rect.right - 120, aim_ray_rect.y + 9, 96, 44
+        )
+        pygame.draw.rect(self.surface, (50, 65, 82), aim_ray_button, border_radius=5)
+        self.surface.blit(aim_ray_text, aim_ray_text.get_rect(center=aim_ray_button.center))
+        buttons["aim_ray"] = aim_ray_rect
 
         if waiting_action:
             guide_text = "사용 중인 키는 서로 교환됩니다 · Esc 취소"

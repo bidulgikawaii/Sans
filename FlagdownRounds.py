@@ -90,9 +90,18 @@ def start_next_flagdown_round(series, now):
     series["round_started_at"] = now
     series["pick_reveal_started_at"] = None
     series["pick_ready_players"].clear()
-    series["used_skills"] = {
-        player_id: set() for player_id in series.get("used_skills", {})
+    selected_skills = {
+        player_id: {
+            skill
+            for skill in series.get("skill_loadouts", {}).get(player_id, {}).values()
+            if skill in FLAGDOWN_SKILL_NAMES
+        }
+        for player_id in (
+            set(series.get("used_skills", {}))
+            | set(series.get("skill_loadouts", {}))
+        )
     }
+    series["used_skills"] = selected_skills
     return True
 
 

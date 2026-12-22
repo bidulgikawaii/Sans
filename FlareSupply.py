@@ -24,7 +24,7 @@ def select_deathmatch_supply_batch(drop_count, rng=None):
         if reward != "skill":
             continue
         if skill_seen:
-            rewards[index] = "heal"
+            rewards[index] = "flare_ammo"
         else:
             skill_seen = True
     return tuple(rewards)

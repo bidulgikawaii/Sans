@@ -9,6 +9,7 @@ from Config import (
     DEFAULT_BULLET_SIZE,
     DEFAULT_WEAPON_ID,
     BULLET_MAX_TRAVEL_DISTANCE,
+    BULLET_AIM_CORRECTION_RATE_DEGREES,
     FPS,
 )
 from GoldenRevolverEffects import (
@@ -148,6 +149,20 @@ class Bullet:
         self.aim_target_y = None
         self.aim_until = 0
         self.aim_released = True
+        self.aim_correction_target_x = None
+        self.aim_correction_target_y = None
+        self.aim_correction_duration_ms = 0
+        self.aim_correction_remaining_ms = 0
+
+    def start_aim_correction(
+        self, target_x, target_y, duration_ms, elapsed_ms=0
+    ):
+        self.aim_correction_target_x = float(target_x)
+        self.aim_correction_target_y = float(target_y)
+        self.aim_correction_duration_ms = max(0, round(duration_ms))
+        self.aim_correction_remaining_ms = max(
+            0, self.aim_correction_duration_ms - round(elapsed_ms)
+        )
 
     @property
     def rect(self):
@@ -215,6 +230,32 @@ class Bullet:
                 now - max(self.last_update_time, self.flight_start_time),
             ) * FPS
             self.last_update_time = now
+            correction_ms = getattr(self, "aim_correction_remaining_ms", 0)
+            target_x = getattr(self, "aim_correction_target_x", None)
+            target_y = getattr(self, "aim_correction_target_y", None)
+            if (
+                correction_ms > 0
+                and target_x is not None
+                and target_y is not None
+                and elapsed_frames > 0
+            ):
+                target_angle = math.atan2(target_y - self.y, target_x - self.x)
+                current_angle = math.radians(self.angle)
+                angle_delta = (target_angle - current_angle + math.pi) % (
+                    2 * math.pi
+                ) - math.pi
+                max_turn = math.radians(
+                    BULLET_AIM_CORRECTION_RATE_DEGREES
+                ) * elapsed_frames / FPS
+                angle_delta = max(-max_turn, min(max_turn, angle_delta))
+                current_angle += angle_delta
+                self.angle = math.degrees(current_angle)
+                speed = getattr(self, "base_speed", math.hypot(self.speed_x, self.speed_y))
+                self.speed_x = math.cos(current_angle) * speed
+                self.speed_y = math.sin(current_angle) * speed
+                self.aim_correction_remaining_ms = max(
+                    0, correction_ms - round(elapsed_frames * 1000 / FPS)
+                )
             if self.weapon_id == "Revolver_golden":
                 speed = golden_bullet_speed(
                     self.golden_base_speed,

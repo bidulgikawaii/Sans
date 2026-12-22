@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:/Users/USER/Documents/GitHub/Sans/LeaderboardClient.py'],
-    pathex=['C:/Users/USER/Documents/GitHub/Sans'],
+    ['C:\\Users\\orior\\OneDrive\\Documents\\Sans\\LeaderboardClient.py'],
+    pathex=['C:\\Users\\orior\\OneDrive\\Documents\\Sans'],
     binaries=[],
-    datas=[('C:/Users/USER/Documents/GitHub/Sans/Font', 'Font')],
+    datas=[('C:\\Users\\orior\\OneDrive\\Documents\\Sans\\Font', 'Font')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

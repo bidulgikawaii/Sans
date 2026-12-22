@@ -34,6 +34,12 @@ def apply_shield_activation(
     return reported_token, shield_hp
 
 
+def expire_shield(current_shield_hp, expires_at, now):
+    if current_shield_hp <= 0 or expires_at <= now:
+        return 0, 0.0
+    return current_shield_hp, expires_at
+
+
 def is_suicide_hit(attacker_id, target_id, skill_source):
     return attacker_id == target_id and skill_source == "자폭"
 

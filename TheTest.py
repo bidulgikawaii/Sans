@@ -703,6 +703,7 @@ grab_last_update_ms = pygame.time.get_ticks()
 vision_skill_until = 0
 shield_hp = 0
 shield_token = 0
+shield_until = 0
 haste_until = 0
 stealth_until = 0
 stealth_token = 0
@@ -1249,7 +1250,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global practice_reverse, pending_reverse_shot
     global match_spawn_index
     global match_result, result_started_at, system_message, heal_token, active_rune_tile, last_effect_tick, easter_egg_found, easter_egg_flash_until
-    global pending_heal_amount, vision_skill_until, shield_hp, shield_token, haste_until
+    global pending_heal_amount, vision_skill_until, shield_hp, shield_token, shield_until, haste_until
     global stealth_until, stealth_token, third_weapon_id, special_weapon_crate
     global MagneticZoneState
     global training_dummy, preserve_magazine_after_chest
@@ -1375,6 +1376,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     last_healing_item_used_at = -HEAL_ITEM_COOLDOWN_MS
     vision_skill_until = haste_until = stealth_until = 0
     shield_hp = shield_token = 0
+    shield_until = 0
     stealth_token = 0
     active_rune_tile = None
     third_weapon_id = None
@@ -3123,7 +3125,7 @@ def _start_teleport_visual(x, y, now):
 
 def activate_quick_slot(key, reinstall=False):
     global reverse_request_id, pending_reverse_shot
-    global system_message, vision_shape_override, vision_skill_until, shield_hp, shield_token, stealth_until, stealth_token, screen_shake, next_mine_request_id
+    global system_message, vision_shape_override, vision_skill_until, shield_hp, shield_token, shield_until, stealth_until, stealth_token, screen_shake, next_mine_request_id
     global flaregun_used, grab_hook_id
     slot_name = _quick_slot_name_for_key(key)
     if slot_name is None:
@@ -3499,6 +3501,7 @@ def activate_quick_slot(key, reinstall=False):
     elif skill_name == "보호막":
         shield_token += 1
         shield_hp = SHIELD_HP
+        shield_until = now + SHIELD_DURATION_MS
         particles.ring(
             my_player.X + my_player.rect.width / 2,
             my_player.Y + my_player.rect.height / 2,
@@ -3518,7 +3521,10 @@ def activate_quick_slot(key, reinstall=False):
             lifetime=800,
             size=4,
         )
-        system_message = f"보호막 {SHIELD_HP} 생성. 보호막이 깨지면 {SHIELD_COOLDOWN_MS // 1000}초 후 다시 사용할 수 있습니다."
+        system_message = (
+            f"보호막 {SHIELD_HP} 생성. {SHIELD_DURATION_MS // 1000}초 동안 유지되며 "
+            f"{SHIELD_COOLDOWN_MS // 1000}초 후 다시 사용할 수 있습니다."
+        )
     elif skill_name == "은신":
         stealth_until = now + STEALTH_DURATION_MS
         stealth_token += 1
@@ -5403,7 +5409,7 @@ def GameFrame(practice_mode: bool = False):
     global last_effect_tick, preserve_magazine_after_chest
     global damage_numbers, easter_egg_found, easter_egg_flash_until
     global local_kill_count, match_elapsed_ms, respawn_ms_remaining
-    global hurt_flash_started_at, shield_hp
+    global hurt_flash_started_at, shield_hp, shield_until
     global practice_mode_active
     global bush_entered_at, next_bush_leaf_at
     global bush_leaf_request_token
@@ -5442,6 +5448,9 @@ def GameFrame(practice_mode: bool = False):
     MousePos = pygame.mouse.get_pos()
     handle_game_events(not is_practice_mode)
     now = pygame.time.get_ticks()
+    if shield_hp > 0 and now >= shield_until:
+        shield_hp = 0
+        shield_until = 0
     if spectator_mode.active:
         spectator_frame()
         return
@@ -6673,6 +6682,18 @@ def GameFrame(practice_mode: bool = False):
                 my_player.Hp = own_snapshot.get("hp", my_player.Hp)
                 shield_hp = int(own_snapshot.get("shield_hp", shield_hp))
                 shield_token = int(own_snapshot.get("shield_token", shield_token))
+                if shield_hp > 0:
+                    shield_remaining_ms = max(
+                        0, int(own_snapshot.get("shield_remaining_ms", 0))
+                    )
+                    server_shield_until = now + shield_remaining_ms
+                    shield_until = (
+                        min(shield_until, server_shield_until)
+                        if shield_until > now
+                        else server_shield_until
+                    )
+                else:
+                    shield_until = 0
                 if respawning_mode and was_dead and my_player.Hp > 0:
                     my_player.X = own_snapshot.get("posX", my_player.X)
                     my_player.Y = own_snapshot.get("posY", my_player.Y)
@@ -6741,6 +6762,9 @@ def GameFrame(practice_mode: bool = False):
         return
 
     sync_now = pygame.time.get_ticks()
+    if shield_hp > 0 and sync_now >= shield_until:
+        shield_hp = 0
+        shield_until = 0
     skill_cooldowns[REVERSE_SKILL_NAME] = sync_now + reverse_view.get("reverse_cooldown_ms", 0)
     hud_visible = is_practice_mode or not admin_panel.blocked(sync_now)
     # 온라인은 이번 프레임의 서버 스냅샷, 연습은 빈 원격 상태만 사용합니다.

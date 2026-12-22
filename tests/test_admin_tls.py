@@ -302,6 +302,31 @@ class AdminTLSTests(unittest.TestCase):
         snap = self.send(b, **self.frame, hit_events=[tick, tick])
         self.assertEqual((snap[aid]["shield_hp"], snap[aid]["hp"]), (0, 60))
 
+    def test_expired_shield_does_not_absorb_damage(self):
+        (aid, a), (bid, b) = self.start_panel(2)
+        self.send(a, **self.frame, shield_token=1)
+        with Server.player_lock:
+            target = Server.players[aid]
+            target["hp"] = 100
+            self.assertEqual(target["shield_hp"], Server.SHIELD_HP)
+            self.assertAlmostEqual(
+                target["shield_expires_at"] - time.monotonic(),
+                Server.SHIELD_DURATION_MS / 1000,
+                delta=0.1,
+            )
+            target["shield_expires_at"] = time.monotonic() - 0.001
+
+        hit = dict(
+            target_id=aid,
+            attacker_id=bid,
+            weapon_id="blackhole_generator",
+            damage=45,
+        )
+        snapshot = self.send(b, **self.frame, hit_events=[hit])
+        self.assertEqual(snapshot[aid]["shield_hp"], 0)
+        self.assertEqual(snapshot[aid]["shield_remaining_ms"], 0)
+        self.assertEqual(snapshot[aid]["hp"], 55)
+
     def test_block_new_skills_only_and_preserve_launched_effects(self):
         (aid, a), (bid, b) = self.start_panel(2)
         bolt = dict(x=300, y=150, angle=0, weapon_id="pistol", stun_ms=999999, client_bullet_token=1)

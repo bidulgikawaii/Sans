@@ -5,7 +5,7 @@ import pygame
 from FontAssets import get_game_font
 from Settings import key_label, settings
 from Config import (
-    SHIELD_HP, STUN_COOLDOWN_MS, STUN_DURATION_MS,
+    SHIELD_HP, SHIELD_DURATION_MS, STUN_COOLDOWN_MS, STUN_DURATION_MS,
     REVERSE_SKILL_NAME, REVERSE_DURATION_MS, REVERSE_COOLDOWN_MS,
     BOMB_DAMAGE, BOMB_RADIUS, MINE_DAMAGE, MINE_BLAST_RADIUS,
     MINE_TRIGGER_DELAY_MS,
@@ -102,7 +102,13 @@ SKILL_BOOK = {
         f"처음 맞은 적의 이동 방향을 {REVERSE_DURATION_MS / 1000:g}초간 반전. 재사용 {REVERSE_COOLDOWN_MS / 1000:g}초",
     ),
    
-    "보호막": Skill("보호막", (100, 255, 180), "쉴드 발동!", 0, f"체력 {SHIELD_HP}의 보호막 생성"),
+    "보호막": Skill(
+        "보호막",
+        (100, 255, 180),
+        "쉴드 발동!",
+        0,
+        f"체력 {SHIELD_HP}의 보호막을 {SHIELD_DURATION_MS / 1000:g}초 동안 생성",
+    ),
     "은신": Skill("은신", (190, 190, 220), "몸을 숨깁니다!", 0, "4.5초간 적에게 완전히 보이지 않음"),
     "텔포": Skill("텔포", (180, 255, 180), "일반전: 석상을 설치해 이동합니다. 데스매치: 벽을 통과해 조준 지점으로 즉시 이동합니다.", 0, "일반전은 설치/재사용, 데스매치는 벽을 통과하는 지정 위치 순간이동"),
     "기절탄": Skill("기절탄", (255, 245, 180), f"맞은 플레이어를 {STUN_DURATION_MS / 1000:g}초 동안 기절시킵니다.", 10, f"청록색 전기 탄환, 적중 시 {STUN_DURATION_MS / 1000:g}초 스턴. 재사용 {STUN_COOLDOWN_MS / 1000:g}초"),

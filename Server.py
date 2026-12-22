@@ -67,6 +67,7 @@ from Config import (
     SPIRIT_TRIAL_DAMAGE_RATIO,
     SCYTHE_MARK_DURATION_MS,
     SHIELD_HP,
+    SHIELD_DURATION_MS,
     WARD_HP,
     WARD_REMOVE_RANGE,
     STUN_BULLET_SPEED,
@@ -81,6 +82,7 @@ from Config import (
 )
 from CombatMechanics import (
     apply_shield_activation,
+    expire_shield,
     is_suicide_hit,
     resolve_hit_weapon_id,
     spirit_linked_body_damage,
@@ -132,6 +134,16 @@ tls_context = None
 # 클라이언트 이벤트를 검증해 HP와 승리 상태를 갱신하고, 결과를 스냅샷으로 돌려줍니다.
 players = {}
 player_lock = threading.Lock()
+
+
+def _expire_player_shields(now):
+    for player in players.values():
+        player["shield_hp"], player["shield_expires_at"] = expire_shield(
+            player.get("shield_hp", 0),
+            player.get("shield_expires_at", 0.0),
+            now,
+        )
+        player["shield_active"] = player["shield_hp"] > 0
 
 
 def new_match_events():
@@ -259,6 +271,7 @@ def reset_flagdown_round(events, series, now):
         player["ward_health"] = {}
         player["shield_hp"] = 0
         player["shield_active"] = False
+        player["shield_expires_at"] = 0.0
         if player.get("weapon_id") in SPECIAL_CRATE_WEAPONS:
             player["weapon_id"] = DEFAULT_WEAPON_ID
             player["weapon_name"] = WEAPONS[DEFAULT_WEAPON_ID].name
@@ -276,6 +289,7 @@ def reset_flagdown_round(events, series, now):
         player["magazine_ammo"] = WEAPONS[player["weapon_id"]].magazine_size
         player["shield_hp"] = 0
         player["shield_active"] = False
+        player["shield_expires_at"] = 0.0
         player["stunned_until"] = 0.0
         player["stealth_until"] = 0.0
         player["deathmatch_respawn_at"] = None
@@ -714,6 +728,7 @@ def handle_client(conn, player_id):
         "shield_active": False,
         "shield_hp": 0,
         "shield_token": 0,
+        "shield_expires_at": 0.0,
         "rune_alerts": [],
         "stunned_until": 0.0,
         "plasma_charge_until": 0.0,
@@ -1120,6 +1135,7 @@ def handle_client(conn, player_id):
                                 "shield_active": False,
                                 "shield_hp": 0,
                                 "shield_token": 0,
+                                "shield_expires_at": 0.0,
                                 "rune_alerts": [],
                                 "stunned_until": 0.0,
                                 "plasma_charge_until": 0.0,
@@ -1328,6 +1344,7 @@ def handle_client(conn, player_id):
 
             with player_lock:
                 now_monotonic = time.monotonic()
+                _expire_player_shields(now_monotonic)
                 if not events["control"].settings(player_id)["skills"]:
                     filter_new_skills(client_data, players[player_id])
                 detonations = admit_bombs(events, player_id, client_data, now_monotonic)
@@ -1751,6 +1768,7 @@ def handle_client(conn, player_id):
                     "shield_token",
                 ),
             )
+            previous_shield_token = players[player_id]["shield_token"]
             (
                 players[player_id]["shield_token"],
                 players[player_id]["shield_hp"],
@@ -1761,6 +1779,13 @@ def handle_client(conn, player_id):
                 players[player_id]["hp"],
                 SHIELD_HP,
             )
+            if (
+                players[player_id]["shield_token"] > previous_shield_token
+                and players[player_id]["shield_hp"] > 0
+            ):
+                players[player_id]["shield_expires_at"] = (
+                    time.monotonic() + SHIELD_DURATION_MS / 1000
+                )
             players[player_id]["last_reported_shield_token"] = max(
                 players[player_id].get("last_reported_shield_token", 0),
                 reported_shield_token,
@@ -1955,6 +1980,9 @@ def handle_client(conn, player_id):
                 if now_monotonic - clone["created_at"]
                 < SPIRIT_TRIAL_CLONE_LIFETIME_MS / 1000
             ]
+            with player_lock:
+                now_monotonic = time.monotonic()
+                _expire_player_shields(now_monotonic)
             reported_hit_events = client_data.get("hit_events", [])
             if not isinstance(reported_hit_events, list):
                 reported_hit_events = []
@@ -2710,6 +2738,7 @@ def handle_client(conn, player_id):
             # 4. 현재 접속한 모든 유저들의 데이터를 통째로 패킹해서 응답
             with player_lock:
                 now_monotonic = time.monotonic()
+                _expire_player_shields(now_monotonic)
                 control = events["control"]
                 control.prune(players, now_monotonic)
                 if mode in (GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN):
@@ -2752,6 +2781,7 @@ def handle_client(conn, player_id):
                                 respawning_player["stunned_until"] = 0.0
                                 respawning_player["shield_hp"] = 0
                                 respawning_player["shield_active"] = False
+                                respawning_player["shield_expires_at"] = 0.0
                                 respawning_player["shield_token"] = max(
                                     respawning_player.get("shield_token", 0),
                                     respawning_player.get("last_reported_shield_token", 0),
@@ -3187,6 +3217,21 @@ def handle_client(conn, player_id):
                     else:
                         player.pop("hook_pull", None)
                 player["shield_token"] = player.get("shield_token", 0)
+                player["shield_remaining_ms"] = (
+                    max(
+                        0,
+                        round(
+                            (
+                                player.get("shield_expires_at", 0.0)
+                                - snapshot_now
+                            )
+                            * 1000
+                        ),
+                    )
+                    if player.get("shield_hp", 0) > 0
+                    else 0
+                )
+                player.pop("shield_expires_at", None)
                 player["hidden"] = player.get("hp", 0) <= 0
                 player["weather"] = lobby_state.get("weather")
             conn.sendall(protocol.dumps(snapshot))

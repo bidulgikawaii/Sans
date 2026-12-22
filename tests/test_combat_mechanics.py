@@ -4,6 +4,7 @@ import pygame
 
 from CombatMechanics import (
     apply_shield_activation,
+    expire_shield,
     is_suicide_hit,
     plasma_beam_intersects_rect,
     resolve_hit_weapon_id,
@@ -29,6 +30,11 @@ class ShieldActivationTests(unittest.TestCase):
             apply_shield_activation(3, 0, 4, 0, 100),
             (3, 0),
         )
+
+    def test_expired_shield_is_removed_at_deadline(self):
+        self.assertEqual(expire_shield(75, 13.0, 12.999), (75, 13.0))
+        self.assertEqual(expire_shield(75, 13.0, 13.0), (0, 0.0))
+        self.assertEqual(expire_shield(0, 13.0, 12.0), (0, 0.0))
 
     def test_only_explicit_self_destruct_is_labeled_as_suicide(self):
         self.assertTrue(is_suicide_hit("player", "player", "자폭"))

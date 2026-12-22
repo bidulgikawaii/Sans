@@ -28,6 +28,7 @@ from Weapon import (
     next_special_weapon_id,
 )
 from Effects import ParticleSystem
+from DamageDirection import DamageIndicators
 from MineMechanics import (
     mine_blast_contains,
     mine_is_due_to_detonate,
@@ -644,6 +645,7 @@ known_linked_clone_ids = set()
 pending_spectator_skill_events = []
 pending_flagdown_used_skills = []
 processed_damage_event_ids = set()
+damage_indicators = DamageIndicators()
 processed_kill_event_ids = set()
 processed_suicide_effect_ids = set()
 processed_teleport_effect_ids = set()
@@ -1310,6 +1312,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     pending_spectator_skill_events.clear()
     pending_flagdown_used_skills.clear()
     processed_damage_event_ids.clear()
+    damage_indicators.clear()
     processed_kill_event_ids.clear()
     processed_suicide_effect_ids.clear()
     processed_teleport_effect_ids.clear()
@@ -2147,6 +2150,7 @@ def _clear_flagdown_round_visuals():
     local_hook_pull_owner_id = None
     pending_reverse_shot = None
     for collection in (
+        damage_indicators,
         pending_hook_hit_requests,
         pending_hook_launch_requests,
         pending_hook_release_requests,
@@ -5467,6 +5471,7 @@ def GameFrame(practice_mode: bool = False):
         shield_hp = 0
         shield_until = 0
     if spectator_mode.active:
+        damage_indicators.clear()
         spectator_frame()
         return
     deathmatch = selected_game_mode == GAME_MODE_DEATHMATCH and not is_practice_mode
@@ -6015,7 +6020,8 @@ def GameFrame(practice_mode: bool = False):
             if not all(isinstance(player, dict) for player in server_response.values()):
                 raise ValueError("서버 게임 스냅샷의 플레이어 형식이 올바르지 않습니다.")
             server_players = server_response
-            _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
+            snapshot_received_at = pygame.time.get_ticks()
+            _sync_remote_animation_deadlines(server_players, snapshot_received_at)
             pending_spectator_skill_events.clear()
             pending_flagdown_used_skills.clear()
             pending_hook_launch_requests.clear()
@@ -6353,6 +6359,8 @@ def GameFrame(practice_mode: bool = False):
                     continue
                 processed_damage_event_ids.add(event_id)
                 target_id = damage_event.get("target_id")
+                if target_id == network.player_id:
+                    damage_indicators.on_damage(damage_event, network.player_id, snapshot_received_at)
                 if (
                     local_player_dead
                     and str(target_id) == str(network.player_id)
@@ -6638,6 +6646,7 @@ def GameFrame(practice_mode: bool = False):
                             weapon_state.reset_weapon_ammo(main_weapon_id)
                         skill_cooldowns.clear()
                         for collection in (
+                            damage_indicators,
                             bullets,
                             active_bombs,
                             active_explosions,
@@ -6673,6 +6682,7 @@ def GameFrame(practice_mode: bool = False):
                 else:
                     shield_until = 0
                 if respawning_mode and was_dead and my_player.Hp > 0:
+                    damage_indicators.clear()
                     my_player.X = own_snapshot.get("posX", my_player.X)
                     my_player.Y = own_snapshot.get("posY", my_player.Y)
                     my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
@@ -9433,6 +9443,11 @@ def draw_game_overlays(now, frame_server_players, respawning_mode, is_practice_m
                 HURT_FLASH_MAX_ALPHA * (1 - elapsed / HURT_FLASH_DURATION_MS)
             ))
             display.blit(hurt_image, (0, 0))
+    if is_practice_mode or spectator_mode.active or admin_panel.blocked(now):
+        damage_indicators.clear()
+    else:
+        # 현재 카메라는 이동과 줌만 사용합니다. 무기 조준각은 카메라 회전과 별개입니다.
+        damage_indicators.draw(display, pygame.time.get_ticks())
     if spectator_mode.active and not settings_overlay_open and not admin_panel.blocked(now):
         MiniMapRenderer.draw_spectator(
             display,

@@ -12,6 +12,7 @@ from TileGenerator import TileGenerator
 import random
 import time
 import uuid
+from DamageDirection import damage_sector
 from Config import (
     DEFAULT_WEAPON_ID,
     DEFAULT_BULLET_DAMAGE,
@@ -741,6 +742,21 @@ def is_friendly_fire(mode, attacker_id, target_id, lobby):
     )
 
 
+def _append_damage_event(events, mode, event):
+    """실제 피해가 발생한 순간의 방향만 기록하고 공격자 좌표는 전송하지 않습니다."""
+    attacker_id = event.get("attacker_id")
+    target_id = event.get("target_id")
+    if (attacker_id and target_id and attacker_id != target_id
+            and (event.get("damage", 0) > 0 or event.get("shield_damage", 0) > 0)
+            and not is_friendly_fire(mode, attacker_id, target_id, lobby)):
+        sector = damage_sector(players.get(target_id), players.get(attacker_id))
+        if sector is not None:
+            event["damage_direction"] = sector
+    event["event_id"] = events["next_damage_event_id"]
+    events["damage_events"].append(event)
+    events["next_damage_event_id"] += 1
+
+
 def get_last_match_player(mode, match_started, active_match_player_ids):
     if mode == GAME_MODE_DEBUG or not match_started or len(active_match_player_ids) != 1:
         return None
@@ -820,7 +836,7 @@ def _round_snapshot(series, now, player_count, spectator):
     return data
 
 
-def _game_events(events, now, sent):
+def _game_events(events, now, sent, viewer):
     data = {
         "destroyed_treasures": list(events["destroyed_treasures"]),
         "destroyed_furniture": list(events["destroyed_furniture"]),
@@ -852,6 +868,11 @@ def _game_events(events, now, sent):
                     break
         if field in ("kill_events", "damage_events"):
             history = [_with_age(event, now) for event in history]
+        if field == "damage_events":
+            # _with_age가 만든 수신자별 복사본에서만 방향을 제거합니다.
+            for event in history:
+                if event.get("target_id") != viewer:
+                    event.pop("damage_direction", None)
         data[field] = history
     return data
 
@@ -922,7 +943,7 @@ def _match_snapshot(mode, events, viewer, session, lobby_state, now, *, spectato
         shared["mine_blast_events"] = list(events["mine_blast_events"])
     else:
         sent = events["sent_event_ids"][viewer] if compact else None
-        shared.update(_game_events(events, now, sent))
+        shared.update(_game_events(events, now, sent, viewer))
     series = events.get("flagdown_series") if mode == GAME_MODE_FLAGDOWN else None
     if series is not None:
         count = len(set(match_ids) & visible_ids & players.keys())
@@ -2395,8 +2416,7 @@ def handle_client(conn, player_id):
                             linked_target["hp"],
                         )
                         linked_target["hp"] -= linked_damage
-                    events["damage_events"].append({
-                        "event_id": events["next_damage_event_id"],
+                    _append_damage_event(events, mode, {
                         "created_at": now_monotonic,
                         "attacker_id": attacker_id,
                         "target_id": linked_target_id,
@@ -2411,7 +2431,6 @@ def handle_client(conn, player_id):
                         "clone_damage": clone_damage,
                         "clone_hp": clone["hp"],
                     })
-                    events["next_damage_event_id"] += 1
                     if (
                         linked_target is not None
                         and previous_linked_hp > 0
@@ -2577,8 +2596,7 @@ def handle_client(conn, player_id):
                 )
                 if is_suicide and previous_hp > 0:
                     suicide_detonated = True
-                events["damage_events"].append({
-                    "event_id": events["next_damage_event_id"],
+                _append_damage_event(events, mode, {
                     "created_at": now_monotonic,
                     "attacker_id": attacker_id,
                     "target_id": target_id,
@@ -2591,7 +2609,6 @@ def handle_client(conn, player_id):
                     "weapon_id": hit_weapon_id,
                     "scythe_explosion": scythe_explosion,
                 })
-                events["next_damage_event_id"] += 1
                 if (
                     previous_hp > 0
                     and target["hp"] <= 0

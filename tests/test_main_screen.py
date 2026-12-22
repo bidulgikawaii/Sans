@@ -8,6 +8,7 @@ from Config import GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN
 from FontAssets import get_game_font
 from MainScreen import MainScreenRenderer, is_space_press, lobby_confirm_prompt, lobby_ready_request
 from Lobby import LobbyState
+from Settings import DEFAULT_KEY_BINDINGS, DEFAULT_SETTINGS
 
 
 class MainScreenTests(unittest.TestCase):
@@ -18,6 +19,27 @@ class MainScreenTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         pygame.quit()
+
+    def test_credits_button_and_return_fit_both_settings_views(self):
+        for size in ((1920, 1080), (1280, 720)):
+            surface = pygame.Surface(size)
+            renderer = MainScreenRenderer(surface, {}, get_game_font(30), size)
+            for overlay in (False, True):
+                with self.subTest(size=size, overlay=overlay):
+                    controls = renderer.draw_settings(
+                        DEFAULT_SETTINGS, DEFAULT_KEY_BINDINGS, overlay=overlay
+                    )
+                    credits = controls.pop("credits")
+                    keys = controls.pop("keys")
+                    self.assertTrue(surface.get_rect().contains(credits))
+                    for rect in (*keys.values(), *controls.values()):
+                        self.assertFalse(credits.colliderect(rect))
+
+                    controls = renderer.draw_settings(
+                        DEFAULT_SETTINGS, DEFAULT_KEY_BINDINGS, overlay=overlay, credits_open=True
+                    )
+                    self.assertEqual(set(controls), {"credits_back"})
+                    self.assertTrue(surface.get_rect().contains(controls["credits_back"]))
 
     def test_space_recognizes_physical_key_and_ignores_repeat_or_held_alt(self):
         def space(**attrs):

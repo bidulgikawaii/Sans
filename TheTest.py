@@ -197,6 +197,7 @@ settings_key_waiting = None
 key_conflict_notice_until = 0
 KEY_CONFLICT_NOTICE_MS = 2000
 settings_overlay_open = False
+settings_credits_open = False
 settings_dragging = None
 spectator_mode = SpectatorMode()
 match_completed = False
@@ -1242,7 +1243,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global third_weapon_id
     global flagdown_round_used_skills, flagdown_pick_scroll_y
     global flagdown_pick_ready, flagdown_continue_requested
-    global settings_overlay_open, settings_key_waiting, settings_dragging
+    global settings_overlay_open, settings_credits_open, settings_key_waiting, settings_dragging
     global match_completed, active_world_weather
     global announced_unique_supply_ids
     global local_kill_count, match_elapsed_ms, respawn_ms_remaining
@@ -1377,6 +1378,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     game_start_banner_started_at = 0
     game_start_banner_duration_ms = 2000
     settings_overlay_open = False
+    settings_credits_open = False
     settings_key_waiting = None
     settings_dragging = None
     spectator_mode.reset()
@@ -1484,20 +1486,43 @@ def apply_settings_key(key):
     settings_key_waiting = None
 
 
-def SettingsView():
-    global running, ScreenState, settings_key_waiting
-    global key_conflict_notice_until
+def draw_settings_view(overlay=False):
     conflict_notice = (
         "이 키는 지정할 수 없습니다."
         if pygame.time.get_ticks() < key_conflict_notice_until
         else None
     )
-    buttons = main_screen.draw_settings(
+    return main_screen.draw_settings(
         settings,
         key_bindings,
         settings_key_waiting,
+        overlay=overlay,
         notice=conflict_notice,
+        credits_open=settings_credits_open,
     )
+
+
+def handle_credits_event(event, buttons):
+    global settings_credits_open, settings_key_waiting, settings_dragging, key_conflict_notice_until
+    clicked = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+    if "credits_back" in buttons:
+        if (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE) or (
+            clicked and buttons["credits_back"].collidepoint(event.pos)
+        ):
+            settings_credits_open = False
+        return True
+    if clicked and buttons["credits"].collidepoint(event.pos):
+        settings_credits_open = True
+        settings_key_waiting = None
+        settings_dragging = None
+        key_conflict_notice_until = 0
+    return settings_credits_open
+
+
+def SettingsView():
+    global running, ScreenState, settings_key_waiting
+    global key_conflict_notice_until
+    buttons = draw_settings_view()
 
     def update_sensitivity(mouse_x):
         track = buttons["sensitivity"]
@@ -1517,6 +1542,8 @@ def SettingsView():
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             running = False
+        elif handle_credits_event(event, buttons):
+            continue
         elif (
             event.type == pygame.MOUSEWHEEL
             and buttons["sensitivity"].collidepoint(pygame.mouse.get_pos())
@@ -5203,11 +5230,11 @@ def handle_mouse_up(event, mouse_pos):
 def handle_settings_overlay_event(event):
     global running, settings_key_waiting, settings_overlay_open, settings_dragging
     global key_conflict_notice_until
-    buttons = main_screen.draw_settings(
-        settings, key_bindings, settings_key_waiting, overlay=True
-    )
+    buttons = draw_settings_view(overlay=True)
     if event.type == pygame.QUIT:
         running = False
+    elif handle_credits_event(event, buttons):
+        return
     elif event.type == pygame.KEYDOWN:
         if settings_key_waiting:
             apply_settings_key(event.key)
@@ -5306,7 +5333,7 @@ def handle_settings_overlay_event(event):
 
 
 def handle_game_events(online):
-    global settings_overlay_open, settings_key_waiting, mouse_fire_hold
+    global settings_overlay_open, settings_credits_open, settings_key_waiting, mouse_fire_hold
     mouse_pos = pygame.mouse.get_pos()
     event_handlers = {
         pygame.QUIT: handle_quit,
@@ -5323,6 +5350,7 @@ def handle_game_events(online):
             continue
         if event.type == pygame.KEYDOWN and event.key == pygame.K_F1 and not (settings_overlay_open and settings_key_waiting):
             settings_overlay_open = not settings_overlay_open
+            settings_credits_open = False
             settings_key_waiting = None
             mouse_fire_hold = False
             continue
@@ -5431,9 +5459,7 @@ def spectator_frame():
         weapon_image_getter=IML.GetWeaponImage,
     )
     if settings_overlay_open:
-        main_screen.draw_settings(
-            settings, key_bindings, settings_key_waiting, overlay=True
-        )
+        draw_settings_view(overlay=True)
 
 
 def _practice_reverse_frame(now, request, dummy_position):
@@ -9505,18 +9531,7 @@ def draw_game_overlays(now, frame_server_players, respawning_mode, is_practice_m
             weapon_image_getter=IML.GetWeaponImage,
         )
     if settings_overlay_open:
-        conflict_notice = (
-            "이 키는 지정할 수 없습니다."
-            if pygame.time.get_ticks() < key_conflict_notice_until
-            else None
-        )
-        main_screen.draw_settings(
-            settings,
-            key_bindings,
-            settings_key_waiting,
-            overlay=True,
-            notice=conflict_notice,
-        )
+        draw_settings_view(overlay=True)
     # ------------------ [그리기 끝] ------------------
     _draw_golden_fullscreen_effect(display, now, golden_sunset_started_at)
     if my_player.Hp <= 0 and (

@@ -51,11 +51,19 @@ def ensure_pyinstaller_available() -> None:
         )
 
 
+def ensure_no_server_secret(destination: Path) -> None:
+    secret_file = destination / "admin.private.json"
+    if secret_file.exists():
+        raise FileExistsError(
+            "서버 비밀 파일을 보존하려면 빌드 전에 안전한 곳으로 옮기세요. "
+            f"빌드 후 서버 EXE 옆에 다시 복사하세요: {secret_file}"
+        )
+
+
 def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
     standalone = name == LEADERBOARD_NAME
     destination = DIST_DIR / name
-    if (destination / "admin.private.json").exists():
-        raise FileExistsError(f"빌드 전 서버 비밀 파일을 안전한 곳으로 옮기세요: {destination}")
+    ensure_no_server_secret(destination)
     profile = read_online_profile()
     command = [
         sys.executable,
@@ -95,6 +103,7 @@ def main() -> int:
     try:
         ensure_pyinstaller_available()
         ensure_required_paths()
+        ensure_no_server_secret(DIST_DIR / SERVER_NAME)
         run_pyinstaller("TheTest.py", APP_NAME, windowed=True)
         run_pyinstaller(
             "LeaderboardClient.py",
@@ -102,6 +111,9 @@ def main() -> int:
             windowed=True,
         )
         run_pyinstaller("Server.py", SERVER_NAME, windowed=False)
+    except FileExistsError as error:
+        print(f"Build failed: {error}", file=sys.stderr)
+        return 1
     except FileNotFoundError as error:
         print(f"Build failed: {error}", file=sys.stderr)
         return 1

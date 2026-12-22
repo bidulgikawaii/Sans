@@ -16,8 +16,9 @@ CREDIT_MEMBERS = (
     ("메인 프로그래머", "정진욱"),
     ("QA 및 아트", "원준혁"),
     ("QA 및 농땡이", "김도현"),
+    ("코드 제공 및 테스트", "유현선")
 )
-CREDIT_THANKS = ("유현선", "박민우", "송혁규", "홍진원")
+CREDIT_THANKS = ("박민우", "송혁규", "홍진원")
 
 
 def is_space_press(event):

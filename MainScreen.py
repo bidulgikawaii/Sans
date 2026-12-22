@@ -11,6 +11,15 @@ from GameModes import get_game_mode, get_game_modes
 from Settings import KEY_ACTION_LABELS
 
 
+CREDIT_MEMBERS = (
+    ("디렉터 및 기획자", "노현민"),
+    ("메인 프로그래머", "정진욱"),
+    ("QA 및 아트", "원준혁"),
+    ("QA 및 농땡이", "김도현"),
+)
+CREDIT_THANKS = ("유현선", "박민우", "송혁규", "홍진원")
+
+
 def is_space_press(event):
     """대기실과 결과 화면에서 한 번 누른 Space만 처리합니다."""
     if event.type != pygame.KEYDOWN or getattr(event, "repeat", False):
@@ -148,42 +157,102 @@ class MainScreenRenderer:
         self.surface.blit(name_text, name_text.get_rect(center=name_button.center))
         return {"profile": profile_rect, "name": name_button, "settings": settings_rect}
 
+    def _settings_button(self, label, center, width, primary=False):
+        rect = pygame.Rect(0, 0, width, 60)
+        rect.center = center
+        border = (255, 220, 120) if primary else (160, 185, 205)
+        color = (255, 235, 160) if primary else (220, 230, 240)
+        pygame.draw.rect(self.surface, (20, 30, 48), rect, border_radius=6)
+        pygame.draw.rect(self.surface, border, rect, 2, border_radius=6)
+        text = self.font.render(label, True, color)
+        self.surface.blit(text, text.get_rect(center=rect.center))
+        return rect
+
+    def _draw_credits(self):
+        scale = min(1.0, (self.screen_height - 48) / 780, (self.screen_width - 48) / 840)
+        panel = pygame.Rect(0, 0, round(840 * scale), round(780 * scale))
+        panel.center = (self.screen_width // 2, self.screen_height // 2)
+        pygame.draw.rect(self.surface, (20, 30, 48), panel, border_radius=12)
+        pygame.draw.rect(self.surface, (90, 120, 150), panel, 2, border_radius=12)
+        gold = (255, 220, 120)
+        white = (240, 245, 255)
+        muted = (190, 208, 230)
+
+        def centered(label, size, offset, color, ornament=False):
+            text = get_game_font(round(size * scale)).render(label, True, color)
+            rect = text.get_rect(center=(panel.centerx, panel.top + round(offset * scale)))
+            self.surface.blit(text, rect)
+            if ornament:
+                for side in (-1, 1):
+                    x = panel.centerx + side * (rect.width // 2 + 24)
+                    y = rect.centery
+                    end = panel.centerx + side * round(310 * scale)
+                    pygame.draw.line(self.surface, (150, 130, 85), (x, y), (end, y))
+                    pygame.draw.polygon(self.surface, gold, (
+                        (x - 5, y), (x, y - 5), (x + 5, y), (x, y + 5),
+                    ))
+
+        centered("크레딧", 52, 82, white)
+        centered("동아리: PGM", 32, 155, gold, ornament=True)
+        role_font = get_game_font(round(30 * scale))
+        name_font = get_game_font(round(36 * scale))
+        for index, (role, name) in enumerate(CREDIT_MEMBERS):
+            y = panel.top + round((245 + index * 70) * scale)
+            role_text = role_font.render(role, True, muted)
+            name_text = name_font.render(name, True, white)
+            self.surface.blit(role_text, role_text.get_rect(midright=(panel.centerx + 20, y)))
+            self.surface.blit(name_text, name_text.get_rect(midleft=(panel.centerx + 76, y)))
+
+        centered("Special Thanks to:", 32, 548, gold, ornament=True)
+        centered(", ".join(CREDIT_THANKS), 34, 610, white)
+        return self._settings_button(
+            "돌아가기  [Esc]", (panel.centerx, panel.top + round(706 * scale)), 260, primary=True
+        )
+
     def draw_settings(
-        self, settings, key_bindings, waiting_action=None, overlay=False, notice=None
+        self, settings, key_bindings, waiting_action=None, overlay=False, notice=None,
+        credits_open=False,
     ):
         if overlay:
             veil = pygame.Surface(self.surface.get_size(), pygame.SRCALPHA)
             veil.fill((8, 12, 20, 230))
             self.surface.blit(veil, (0, 0))
+        elif credits_open:
+            self.surface.fill((8, 12, 20))
         else:
             self._draw_background()
+        if credits_open:
+            return {"credits_back": self._draw_credits()}
+        compact = self.screen_height < 1000
         title = self.font.render("설정", True, (255, 235, 150))
-        self.surface.blit(title, title.get_rect(center=(self.screen_width // 2, 105)))
+        self.surface.blit(title, title.get_rect(center=(self.screen_width // 2, 30 if compact else 105)))
         buttons = {"keys": {}}
         actions = list(key_bindings)
         column_width = min(620, (self.screen_width - 120) // 2)
         column_gap = 36
         total_width = column_width * 2 + column_gap
         first_x = (self.screen_width - total_width) // 2
-        row_height = 55
-        first_y = 165
+        first_y = 60 if compact else 165
         row_count = (len(actions) + 1) // 2
+        # 하단 옵션과 버튼 공간을 남기고 키 목록의 행 높이를 맞춥니다.
+        row_height = min(55, (self.screen_height - first_y - 360) // max(1, row_count))
+        key_font = get_game_font(24) if row_height < 46 else self.font
         for index, action in enumerate(actions):
             column, row = divmod(index, row_count)
             rect = pygame.Rect(
                 first_x + column * (column_width + column_gap),
                 first_y + row * row_height,
                 column_width,
-                54,
+                row_height - 1,
             )
             pygame.draw.rect(self.surface, (20, 30, 48), rect, border_radius=6)
             active = action == waiting_action
             border = (255, 220, 120) if active else (90, 120, 150)
             pygame.draw.rect(self.surface, border, rect, 2, border_radius=6)
-            label = self.font.render(
+            label = key_font.render(
                 KEY_ACTION_LABELS[action], True, (235, 240, 250)
             )
-            key_text = self.font.render(
+            key_text = key_font.render(
                 "키 입력 대기" if active else pygame.key.name(key_bindings[action]).upper(),
                 True,
                 (255, 220, 120),
@@ -218,7 +287,8 @@ class MainScreenRenderer:
         pygame.draw.circle(self.surface, (255, 235, 170), (knob_x, slider.centery), 12)
         buttons["sensitivity"] = slider.inflate(24, 34)
 
-        volume_rect = pygame.Rect(first_x, option_y + 82, total_width, 62)
+        option_step = 72 if compact else 82
+        volume_rect = pygame.Rect(first_x, option_y + option_step, total_width, 62)
         pygame.draw.rect(self.surface, (20, 30, 48), volume_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), volume_rect, 2, border_radius=6)
         volume_label = self.font.render(
@@ -239,7 +309,7 @@ class MainScreenRenderer:
         buttons["volume"] = volume_slider.inflate(24, 34)
 
         toggle_width = (total_width - 42) // 4
-        toggle_rect = pygame.Rect(first_x, option_y + 164, toggle_width, 62)
+        toggle_rect = pygame.Rect(first_x, option_y + 2 * option_step, toggle_width, 62)
         pygame.draw.rect(self.surface, (20, 30, 48), toggle_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), toggle_rect, 2, border_radius=6)
         toggle_label = self.font.render("보유 스킬만", True, (235, 240, 250))
@@ -255,7 +325,7 @@ class MainScreenRenderer:
         buttons["owned_only"] = toggle_rect
 
         sound_zones_rect = pygame.Rect(
-            first_x + toggle_width + 14, option_y + 164, toggle_width, 62
+            first_x + toggle_width + 14, toggle_rect.y, toggle_width, 62
         )
         pygame.draw.rect(self.surface, (20, 30, 48), sound_zones_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), sound_zones_rect, 2, border_radius=6)
@@ -279,7 +349,7 @@ class MainScreenRenderer:
         buttons["sound_zones"] = sound_zones_rect
 
         aim_ray_rect = pygame.Rect(
-            first_x + (toggle_width + 14) * 2, option_y + 164, toggle_width, 62
+            first_x + (toggle_width + 14) * 2, toggle_rect.y, toggle_width, 62
         )
         pygame.draw.rect(self.surface, (20, 30, 48), aim_ray_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), aim_ray_rect, 2, border_radius=6)
@@ -300,7 +370,7 @@ class MainScreenRenderer:
         buttons["aim_ray"] = aim_ray_rect
 
         music_rect = pygame.Rect(
-            first_x + (toggle_width + 14) * 3, option_y + 164, toggle_width, 62
+            first_x + (toggle_width + 14) * 3, toggle_rect.y, toggle_width, 62
         )
         pygame.draw.rect(self.surface, (20, 30, 48), music_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), music_rect, 2, border_radius=6)
@@ -327,22 +397,14 @@ class MainScreenRenderer:
             guide,
             guide.get_rect(center=(self.screen_width // 2, toggle_rect.bottom + 34)),
         )
-        back_rect = pygame.Rect(0, 0, 220, 60)
-        back_rect.center = (self.screen_width // 2, self.screen_height - 70)
-        pygame.draw.rect(self.surface, (20, 30, 48), back_rect, border_radius=6)
-        pygame.draw.rect(self.surface, (255, 220, 120), back_rect, 2, border_radius=6)
-        back_text = self.font.render(
-            "게임으로 돌아가기" if overlay else "돌아가기", True, (255, 235, 160)
+        center_x = self.screen_width // 2
+        button_y = self.screen_height - (42 if compact else 70)
+        buttons["back"] = self._settings_button(
+            "게임으로 돌아가기" if overlay else "돌아가기",
+            (center_x, button_y), 290 if overlay else 220, primary=True,
         )
-        self.surface.blit(back_text, back_text.get_rect(center=back_rect.center))
-        buttons["back"] = back_rect
-        reset_rect = pygame.Rect(0, 0, 190, 60)
-        reset_rect.center = (self.screen_width // 2 - 330, self.screen_height - 70)
-        pygame.draw.rect(self.surface, (20, 30, 48), reset_rect, border_radius=6)
-        pygame.draw.rect(self.surface, (160, 185, 205), reset_rect, 2, border_radius=6)
-        reset_text = self.font.render("기본값 복원", True, (220, 230, 240))
-        self.surface.blit(reset_text, reset_text.get_rect(center=reset_rect.center))
-        buttons["reset"] = reset_rect
+        buttons["reset"] = self._settings_button("기본값 복원", (center_x - 330, button_y), 190)
+        buttons["credits"] = self._settings_button("크레딧", (center_x + 330, button_y), 190)
         if notice:
             notice_rect = pygame.Rect(
                 0, 0, min(560, self.screen_width - 40), 76

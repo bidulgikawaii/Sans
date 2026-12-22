@@ -10,6 +10,7 @@ from Config import (
 )
 from FlagdownRewards import (
     acknowledge_flagdown_skill_rewards,
+    flagdown_round_start_supply_x_bounds,
     flagdown_supply_x_bounds,
     trailing_flagdown_team,
     update_flagdown_skill_rewards,
@@ -30,6 +31,11 @@ class FlagdownRewardTests(unittest.TestCase):
         self.assertEqual(flagdown_supply_x_bounds({0: 20, 1: 65}, 96), (50, 93))
         self.assertEqual(flagdown_supply_x_bounds({0: 80, 1: 15}, 96), (2, 46))
         self.assertIsNone(flagdown_supply_x_bounds({0: 20, 1: 20}, 96))
+
+    def test_round_start_supply_is_placed_near_previous_loser(self):
+        self.assertEqual(flagdown_round_start_supply_x_bounds(0, 96), (30, 40))
+        self.assertEqual(flagdown_round_start_supply_x_bounds(1, 96), (56, 66))
+        self.assertEqual(flagdown_round_start_supply_x_bounds(None, 96), (43, 53))
 
     def test_rewards_are_scheduled_every_fifteen_seconds(self):
         self.assertEqual(FLAGDOWN_SKILL_REWARD_INTERVAL_MS, 15_000)

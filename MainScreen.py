@@ -204,8 +204,8 @@ class MainScreenRenderer:
             self.surface.blit(role_text, role_text.get_rect(midright=(panel.centerx + 20, y)))
             self.surface.blit(name_text, name_text.get_rect(midleft=(panel.centerx + 76, y)))
 
-        centered("Special Thanks to:", 32, 548, gold, ornament=True)
-        centered(", ".join(CREDIT_THANKS), 34, 610, white)
+        centered("Special Thanks to:", 32, 575, gold, ornament=True)
+        centered(", ".join(CREDIT_THANKS), 34, 637, white)
         return self._settings_button(
             "돌아가기  [Esc]", (panel.centerx, panel.top + round(706 * scale)), 260, primary=True
         )
@@ -598,7 +598,7 @@ class MainScreenRenderer:
         if selected_game_mode == GAME_MODE_DEATHMATCH:
             map_title_label = "데스매치 · 무작위 전장"
         elif selected_game_mode == GAME_MODE_FLAGDOWN and lobby_status.get("is_host"):
-            map_title_label = "전장 선택 · 방장 전용 1 / 2 / 3 키"
+            map_title_label = "전장 선택 · 방장 전용 1 / 2 키"
         elif selected_game_mode == GAME_MODE_FLAGDOWN:
             map_title_label = "방장이 전장을 선택합니다"
         else:

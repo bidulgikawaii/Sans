@@ -109,7 +109,7 @@ SKILL_BOOK = {
         0,
         f"체력 {SHIELD_HP}의 보호막을 {SHIELD_DURATION_MS / 1000:g}초 동안 생성",
     ),
-    "은신": Skill("은신", (190, 190, 220), "몸을 숨깁니다!", 0, "4.5초간 적에게 완전히 보이지 않음"),
+    "은신": Skill("은신", (190, 190, 220), "몸을 숨깁니다!", 0, "4.5초간 적에게 완전히 보이지 않음, 공격시 효과 해제"),
     "텔포": Skill("텔포", (180, 255, 180), "일반전: 석상을 설치해 이동합니다. 데스매치: 벽을 통과해 조준 지점으로 즉시 이동합니다.", 0, "일반전은 설치/재사용, 데스매치는 벽을 통과하는 지정 위치 순간이동"),
     "기절탄": Skill("기절탄", (255, 245, 180), f"맞은 플레이어를 {STUN_DURATION_MS / 1000:g}초 동안 기절시킵니다.", 10, f"청록색 전기 탄환, 적중 시 {STUN_DURATION_MS / 1000:g}초 스턴. 재사용 {STUN_COOLDOWN_MS / 1000:g}초"),
     "자폭": Skill("자폭", (255, 105, 75), "짧은 신관 후 넓은 범위에 큰 피해를 주고 자신도 사망합니다.", 180, "1초 후 반경 420 범위에 180 피해를 주며 자신은 반드시 사망"),
@@ -464,6 +464,31 @@ def flagdown_pick_control_rects(screen_width, screen_height):
     ready_rect = pygame.Rect(0, 0, 300, 64)
     ready_rect.center = (screen_width // 2, screen_height - 302)
     return hint_rect, ready_rect
+
+
+def flagdown_weapon_button_rects(screen_width, weapon_ids):
+    weapon_ids = tuple(weapon_ids)
+    if not weapon_ids:
+        return {}
+    gap = 12
+    button_width = min(
+        220,
+        max(
+            100,
+            (screen_width - 96 - gap * (len(weapon_ids) - 1)) // len(weapon_ids),
+        ),
+    )
+    row_width = len(weapon_ids) * button_width + (len(weapon_ids) - 1) * gap
+    row_x = (screen_width - row_width) // 2
+    return {
+        weapon_id: pygame.Rect(
+            row_x + index * (button_width + gap),
+            158,
+            button_width,
+            56,
+        )
+        for index, weapon_id in enumerate(weapon_ids)
+    }
 
 
 def flagdown_skill_card_rects(screen_width, screen_height, skill_names, scroll_y=None):

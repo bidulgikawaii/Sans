@@ -673,6 +673,7 @@ vision_skill_until = 0
 shield_hp = 0
 shield_token = 0
 shield_until = 0
+shield_warning_particle_at = 0
 haste_until = 0
 stealth_until = 0
 stealth_token = 0
@@ -743,6 +744,7 @@ pending_treasure_destroys = []
 pending_furniture_destroys = []
 pending_hit_events = []
 pending_weapon_effect_requests = []
+pending_third_weapon_use_requests = []
 screen_shake = 0
 server_players = {}
 kill_feed = []
@@ -1221,6 +1223,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     global match_spawn_index
     global match_result, result_started_at, system_message, heal_token, active_rune_tile, last_effect_tick, easter_egg_found, easter_egg_flash_until
     global pending_heal_amount, vision_skill_until, shield_hp, shield_token, shield_until, haste_until
+    global shield_warning_particle_at
     global stealth_until, stealth_token, third_weapon_id, special_weapon_crate
     global MagneticZoneState
     global training_dummy, preserve_magazine_after_chest
@@ -1286,6 +1289,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
         active_black_holes, active_plasma_beams, active_aim_locks,
         supply_drops, pending_treasure_destroys, pending_furniture_destroys,
         pending_hit_events, pending_weapon_effect_requests,
+        pending_third_weapon_use_requests,
         pending_hook_hit_requests, pending_hook_launch_requests,
         pending_hook_release_requests,
         wards, rune_alerts, damage_numbers,
@@ -1349,6 +1353,7 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     vision_skill_until = haste_until = stealth_until = 0
     shield_hp = shield_token = 0
     shield_until = 0
+    shield_warning_particle_at = 0
     stealth_token = 0
     active_rune_tile = None
     third_weapon_id = None
@@ -1503,7 +1508,8 @@ def draw_settings_view(overlay=False):
 
 
 def handle_credits_event(event, buttons):
-    global settings_credits_open, settings_key_waiting, settings_dragging, key_conflict_notice_until
+    global ScreenState, settings_credits_open, settings_key_waiting
+    global settings_dragging, key_conflict_notice_until
     clicked = event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
     if "credits_back" in buttons:
         if (event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE) or (
@@ -1512,10 +1518,13 @@ def handle_credits_event(event, buttons):
             settings_credits_open = False
         return True
     if clicked and buttons["credits"].collidepoint(event.pos):
-        settings_credits_open = True
         settings_key_waiting = None
         settings_dragging = None
         key_conflict_notice_until = 0
+        if ScreenState in ("GameView", "PracticeView"):
+            request_game_exit(show_confirmation=True)
+            return True
+        settings_credits_open = True
     return settings_credits_open
 
 
@@ -2253,6 +2262,16 @@ def _clear_flagdown_round_visuals():
     particles.particles.clear()
 
 
+def _select_flagdown_weapon(weapon_id):
+    global flagdown_pick_ready
+    if weapon_id not in PRIMARY_WEAPON_IDS:
+        return
+    previous_selection = (main_weapon_id, weapon_state.weapon_id)
+    select_weapon(weapon_id)
+    if (main_weapon_id, weapon_state.weapon_id) != previous_selection:
+        flagdown_pick_ready = False
+
+
 def FlagdownPickView():
     """플래그다운 스킬 선택, 서버 동기화, 슬롯 입력과 공개 화면을 처리합니다."""
     global flagdown_pick_drag
@@ -2271,6 +2290,7 @@ def FlagdownPickView():
         flagdown_pick_view_started_at = pygame.time.get_ticks()
         flagdown_pick_card_hover.clear()
         flagdown_pick_scroll_y = 0
+        select_weapon(main_weapon_id)
     inventory_open = False
     # 현재 Q/E/T 슬롯 선택을 서버에 제출할 로드아웃으로 구성합니다.
     loadout = {
@@ -2291,6 +2311,7 @@ def FlagdownPickView():
         "flagdown_skill_selection": selection_payload,
         "skill_loadout": loadout,
         "flagdown_pick_ready": flagdown_pick_ready,
+        "weapon_id": weapon_state.weapon_id,
     })
     if own_snapshot is None:
         return
@@ -2385,6 +2406,7 @@ def FlagdownPickView():
     )
     display.blit(score, score.get_rect(center=(ScreenX // 2, 82)))
     _sync_flagdown_skill_bans(own_snapshot)
+    weapon_button_rects = {}
     if is_revealing:
         reveal_remaining = max(
             0,
@@ -2404,6 +2426,43 @@ def FlagdownPickView():
         )
     else:
         mouse_pos = pygame.mouse.get_pos()
+        weapon_button_rects = flagdown_weapon_button_rects(
+            ScreenX,
+            PRIMARY_WEAPON_IDS,
+        )
+        weapon_title = KillFeedFont.render(
+            "주무기 선택 (1~4)",
+            True,
+            (180, 215, 230),
+        )
+        display.blit(weapon_title, weapon_title.get_rect(center=(ScreenX // 2, 139)))
+        for index, weapon_id in enumerate(PRIMARY_WEAPON_IDS):
+            button_rect = weapon_button_rects[weapon_id]
+            selected = weapon_id == main_weapon_id
+            hovered = button_rect.collidepoint(mouse_pos)
+            button_color = (
+                (52, 105, 113)
+                if selected
+                else (37, 53, 68)
+            )
+            if hovered:
+                button_color = tuple(
+                    min(255, channel + 22) for channel in button_color
+                )
+            pygame.draw.rect(display, button_color, button_rect, border_radius=8)
+            pygame.draw.rect(
+                display,
+                (120, 235, 220) if selected else (104, 133, 151),
+                button_rect,
+                2,
+                border_radius=8,
+            )
+            button_text = KillFeedFont.render(
+                f"{index + 1}. {WEAPONS[weapon_id].name}",
+                True,
+                (245, 248, 245),
+            )
+            display.blit(button_text, button_text.get_rect(center=button_rect.center))
         viewport = flagdown_skill_viewport_rect(ScreenX, ScreenY)
         # 보유 중이고 이전 라운드에서 밴되지 않은 스킬만 카드 목록에 넣습니다.
         selectable_skills = [
@@ -2546,9 +2605,9 @@ def FlagdownPickView():
         countdown_seconds = (remaining_ms + 999) // 1000
         countdown_color = (255, 221, 130) if countdown_seconds > 5 else (255, 130, 115)
         countdown_text = GuiFont.render(f"{countdown_seconds:02d}", True, countdown_color)
-        display.blit(countdown_text, countdown_text.get_rect(center=(ScreenX // 2, 188)))
+        display.blit(countdown_text, countdown_text.get_rect(center=(ScreenX - 112, 48)))
         countdown_caption = KillFeedFont.render("스킬 선택 마감", True, (180, 203, 214))
-        display.blit(countdown_caption, countdown_caption.get_rect(center=(ScreenX // 2, 222)))
+        display.blit(countdown_caption, countdown_caption.get_rect(center=(ScreenX - 112, 82)))
         if remaining_ms == 0 and not flagdown_pick_ready:
             can_ready = selected_count >= required_picks and required_picks > 0
         ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
@@ -2573,7 +2632,7 @@ def FlagdownPickView():
         ready_text = KillFeedFont.render(ready_label, True, (255, 255, 255))
         display.blit(ready_text, ready_text.get_rect(center=ready_rect.center))
         pick_hint = KillFeedFont.render(
-            f"카드를 슬롯으로 드래그하거나 클릭 후 Q / E / T를 누르세요. 준비 {ready_count}/{player_count}",
+            f"주무기 1~4 선택 · 스킬 카드를 슬롯으로 드래그하거나 Q / E / T로 장착. 준비 {ready_count}/{player_count}",
             True,
             (220, 225, 230),
         )
@@ -2624,12 +2683,16 @@ def FlagdownPickView():
                 viewport.height,
             )
         elif event.type == pygame.KEYDOWN:
-            # Q/E/T 키로 선택 스킬을 슬롯에 배정하고 스페이스로 준비 상태를 바꿉니다.
+            # 숫자키로 주무기를, Q/E/T 키로 스킬 슬롯을 선택합니다.
             if event.key == pygame.K_ESCAPE:
                 flagdown_pick_drag = None
                 request_game_exit()
             elif is_revealing or is_transitioning_out:
                 continue
+            elif event.key in (pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4):
+                _select_flagdown_weapon(
+                    PRIMARY_WEAPON_IDS[event.key - pygame.K_1]
+                )
             elif event.key == pygame.K_SPACE:
                 if can_ready:
                     flagdown_pick_ready = not flagdown_pick_ready
@@ -2648,10 +2711,20 @@ def FlagdownPickView():
                     elif skill_name:
                         system_message = "이미 다른 슬롯에 장착한 스킬입니다."
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            # 준비 버튼, 슬롯, 스킬 카드 순서로 클릭 대상을 판별합니다.
+            # 주무기, 준비 버튼, 슬롯, 스킬 카드 순서로 클릭 대상을 판별합니다.
             if is_revealing or is_transitioning_out:
                 continue
-            if ready_rect.collidepoint(event.pos):
+            clicked_weapon = next(
+                (
+                    weapon_id
+                    for weapon_id, button_rect in weapon_button_rects.items()
+                    if button_rect.collidepoint(event.pos)
+                ),
+                None,
+            )
+            if clicked_weapon is not None:
+                _select_flagdown_weapon(clicked_weapon)
+            elif ready_rect.collidepoint(event.pos):
                 if can_ready:
                     flagdown_pick_ready = not flagdown_pick_ready
             elif any(slot.rect.collidepoint(event.pos) for slot in quick_slots):
@@ -2781,8 +2854,12 @@ def FlagdownRoundResultView():
         display.blit(outcome, outcome.get_rect(center=(ScreenX // 2, result_panel.top + 82)))
     round_result = round_result if isinstance(round_result, dict) else {}
     progress = round_result.get("progress", {})
-    blue_progress = max(0.0, float(progress.get(0, progress.get("0", 0))))
-    red_progress = max(0.0, float(progress.get(1, progress.get("1", 0))))
+    blue_progress = min(
+        100.0, max(0.0, float(progress.get(0, progress.get("0", 0))))
+    )
+    red_progress = min(
+        100.0, max(0.0, float(progress.get(1, progress.get("1", 0))))
+    )
     score_y = result_panel.top + 142
     for team_id, x, label, value in (
         (0, result_panel.left + 42, "청팀", blue_progress),
@@ -2793,9 +2870,8 @@ def FlagdownRoundResultView():
         display.blit(team_label, (x, score_y - 24))
         bar = pygame.Rect(x, score_y + 8, (result_panel.width - 100) // 2, 18)
         pygame.draw.rect(display, (49, 59, 70), bar, border_radius=8)
-        max_progress = max(1.0, blue_progress, red_progress)
         filled = bar.copy()
-        filled.width = max(2, round(bar.width * min(1.0, value / max_progress)))
+        filled.width = round(bar.width * value / 100)
         pygame.draw.rect(display, color, filled, border_radius=8)
         value_text = KillFeedFont.render(f"{value:.0f}%", True, (235, 240, 245))
         display.blit(value_text, (x, score_y + 34))
@@ -3211,6 +3287,7 @@ def _start_teleport_visual(x, y, now):
 def activate_quick_slot(key, reinstall=False):
     global reverse_request_id, pending_reverse_shot
     global system_message, vision_shape_override, vision_skill_until, shield_hp, shield_token, shield_until, stealth_until, stealth_token, screen_shake, next_mine_request_id
+    global shield_warning_particle_at
     global flaregun_used, grab_hook_id
     slot_name = _quick_slot_name_for_key(key)
     if slot_name is None:
@@ -3587,6 +3664,7 @@ def activate_quick_slot(key, reinstall=False):
         shield_token += 1
         shield_hp = SHIELD_HP
         shield_until = now + SHIELD_DURATION_MS
+        shield_warning_particle_at = now
         particles.ring(
             my_player.X + my_player.rect.width / 2,
             my_player.Y + my_player.rect.height / 2,
@@ -3825,12 +3903,17 @@ def _quick_slot_name_for_key(key):
     )
 
 
-def remove_mine_or_ward_at_cursor():
-    """Remove the closest owned mine or ward under the mouse cursor."""
+def remove_nearest_mine_or_ward():
+    """Remove the closest mine or ward within range of the player."""
     global system_message
-    target_x, target_y = get_mouse_world_position(CameraPosX, CameraPosY)
-    max_distance = TileGene.tile_size * 1.5
-    nearest_distance = max_distance
+    target_x, target_y = get_player_world_center(
+        my_player.X,
+        my_player.Y,
+        IML.Player.get_width(),
+        IML.Player.get_height(),
+    )
+    device_interaction_range = TileGene.tile_size * 1.5
+    nearest_distance = float("inf")
     nearest_mine = None
     nearest_ward_index = None
     nearest_enemy_ward = None
@@ -3855,7 +3938,10 @@ def remove_mine_or_ward_at_cursor():
         if not math.isfinite(mine_x) or not math.isfinite(mine_y):
             continue
         distance = math.hypot(target_x - mine_x, target_y - mine_y)
-        if distance <= nearest_distance:
+        if (
+            distance <= device_interaction_range
+            and distance < nearest_distance
+        ):
             nearest_distance = distance
             nearest_mine = mine
             nearest_ward_index = None
@@ -3867,7 +3953,10 @@ def remove_mine_or_ward_at_cursor():
         if not math.isfinite(ward_x) or not math.isfinite(ward_y):
             continue
         distance = math.hypot(target_x - ward_x, target_y - ward_y)
-        if distance < nearest_distance:
+        if (
+            distance <= device_interaction_range
+            and distance < nearest_distance
+        ):
             nearest_distance = distance
             nearest_ward_index = index
             nearest_mine = None
@@ -3884,7 +3973,10 @@ def remove_mine_or_ward_at_cursor():
                 except (TypeError, ValueError, OverflowError):
                     continue
                 distance = math.hypot(target_x - ward_x, target_y - ward_y)
-                if distance < nearest_distance:
+                if (
+                    distance <= WARD_REMOVE_RANGE
+                    and distance < nearest_distance
+                ):
                     nearest_distance = distance
                     nearest_enemy_ward = (owner_id, ward_x, ward_y)
                     nearest_ward_index = None
@@ -4022,7 +4114,7 @@ def handle_key_event(event, _mouse_pos):
         ),
         get_key("reload"): lambda _key: reload_weapon(),
         get_key("skill_action"): lambda _key: activate_skill_or_reload(_key),
-        get_key("remove_device"): lambda _key: remove_mine_or_ward_at_cursor(),
+        get_key("remove_device"): lambda _key: remove_nearest_mine_or_ward(),
     }
     key_action = key_actions.get(event.key)
     if key_action is not None:
@@ -4065,9 +4157,9 @@ def requeue_after_match():
     begin_lobby_join(selected_mode)
 
 
-def request_game_exit():
+def request_game_exit(show_confirmation=False):
     global ScreenState, exit_confirm_return_state
-    if local_match:
+    if local_match and not show_confirmation:
         leave_game_to_main()
         return
     exit_confirm_return_state = ScreenState
@@ -4371,8 +4463,15 @@ def consume_third_weapon(weapon_id):
     """Remove a one-use special weapon and return to the primary weapon."""
     global third_weapon_id, screen_shake, system_message
     global knife_attack_until, melee_attack_weapon_id
+    global pending_third_weapon_use_requests
     if weapon_id != third_weapon_id:
         return False
+    if (
+        weapon_id in ("Revolver_golden", "plasma_cannon", "blackhole_generator")
+        and not practice_mode_active
+        and not debug_mode
+    ):
+        pending_third_weapon_use_requests.append(weapon_id)
     attack_message = system_message
     attack_shake = screen_shake
     attack_until = knife_attack_until
@@ -4391,6 +4490,24 @@ def consume_third_weapon(weapon_id):
     knife_attack_until = attack_until
     melee_attack_weapon_id = attack_weapon_id
     return True
+
+
+def reconcile_third_weapon(server_weapon_id):
+    global third_weapon_id
+    if (
+        not isinstance(server_weapon_id, str)
+        or server_weapon_id not in SPECIAL_CRATE_WEAPONS
+    ):
+        server_weapon_id = None
+    previous_weapon_id = third_weapon_id
+    third_weapon_id = server_weapon_id
+    if (
+        weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS
+        and weapon_state.weapon_id != server_weapon_id
+    ):
+        select_weapon(main_weapon_id)
+    if server_weapon_id is not None and server_weapon_id != previous_weapon_id:
+        weapon_state.reset_weapon_ammo(server_weapon_id)
 
 
 def _line_rect_intersects(x1, y1, x2, y2, rect):
@@ -5520,6 +5637,7 @@ def GameFrame(practice_mode: bool = False):
     global damage_numbers, easter_egg_found, easter_egg_flash_until
     global local_kill_count, match_elapsed_ms, respawn_ms_remaining
     global hurt_flash_started_at, shield_hp, shield_until
+    global shield_warning_particle_at
     global practice_mode_active
     global bush_entered_at, next_bush_leaf_at
     global bush_leaf_request_token
@@ -5561,6 +5679,38 @@ def GameFrame(practice_mode: bool = False):
     if shield_hp > 0 and now >= shield_until:
         shield_hp = 0
         shield_until = 0
+        shield_warning_particle_at = 0
+    if shield_hp <= 0:
+        shield_warning_particle_at = 0
+    elif (
+        shield_until - now <= SHIELD_WARNING_DURATION_MS
+        and now >= shield_warning_particle_at
+    ):
+        shield_center_x, shield_center_y = get_player_world_center(
+            my_player.X,
+            my_player.Y,
+            IML.Player.get_width(),
+            IML.Player.get_height(),
+        )
+        particles.emit(
+            shield_center_x,
+            shield_center_y,
+            (100, 220, 255),
+            count=5,
+            speed=42,
+            lifetime=420,
+            size=4,
+        )
+        particles.ring(
+            shield_center_x,
+            shield_center_y,
+            (190, 250, 255),
+            count=8,
+            radius=44,
+            lifetime=360,
+            size=3,
+        )
+        shield_warning_particle_at = now + 250
     if spectator_mode.active:
         damage_indicators.clear()
         spectator_frame()
@@ -5809,7 +5959,7 @@ def GameFrame(practice_mode: bool = False):
         next_supply_drop_at = now + SUPPLY_DROP_INTERVAL_MS
     if (
         not is_practice_mode
-        and selected_game_mode not in (GAME_MODE_DEBUG, GAME_MODE_FLAGDOWN)
+        and selected_game_mode != GAME_MODE_DEBUG
         and now >= next_unique_supply_drop_at - UNIQUE_SUPPLY_WARNING_MS
     ):
         spawn_unique_supply_drop(now)
@@ -6077,6 +6227,7 @@ def GameFrame(practice_mode: bool = False):
             ("spectator_skill_events", pending_spectator_skill_events),
             ("flagdown_used_skills", pending_flagdown_used_skills),
             ("weapon_effect_requests", pending_weapon_effect_requests),
+            ("third_weapon_use_requests", pending_third_weapon_use_requests),
         ):
             if requests:
                 send_data[field] = list(requests) if isinstance(requests, set) else requests
@@ -6677,6 +6828,7 @@ def GameFrame(practice_mode: bool = False):
                             collection_event.get("type"),
                             collection_event.get("weapon_id"),
                         )
+                reconcile_third_weapon(own_snapshot.get("third_weapon_id"))
             for tile_x, tile_y in synchronized_treasures:
                 TileGene.destroy_treasure(tile_x, tile_y)
             synchronized_furniture_changes = []
@@ -6690,6 +6842,7 @@ def GameFrame(practice_mode: bool = False):
             pending_furniture_destroys.clear()
             pending_hit_events.clear()
             pending_weapon_effect_requests.clear()
+            pending_third_weapon_use_requests.clear()
             pending_heal_amount = 0
             zone_elapsed_ms = max(
                 zone_elapsed_ms,
@@ -7935,8 +8088,18 @@ def GameFrame(practice_mode: bool = False):
         # 스킬 은신은 관찰자의 위치와 무관하게 유지합니다.
         if p_info.get("stealth", False):
             continue
+        same_team = (
+            flagdown
+            and own_team in (0, 1)
+            and p_info.get("team_id") == own_team
+        )
         # 부쉬 은폐는 관찰자도 부쉬 안에 있을 때만 해제됩니다.
-        if target_in_bush and not in_bush and not hawk_vision_active:
+        if (
+            target_in_bush
+            and not in_bush
+            and not same_team
+            and not hawk_vision_active
+        ):
             continue
 
         bush_fov_bonus = (
@@ -8969,20 +9132,38 @@ def GameFrame(practice_mode: bool = False):
             my_player.X, my_player.Y, IML.Player.get_width(), IML.Player.get_height(),
             CameraPosX, CameraPosY, camera_zoom
         )
+        shield_warning = shield_until - now <= SHIELD_WARNING_DURATION_MS
+        shield_blink_on = (now // 180) % 2 == 0
+        shield_pulse = (
+            1 if shield_blink_on else 0.2
+        ) if shield_warning else 1
+        shield_alpha = (
+            (
+                SHIELD_ALPHA
+                if shield_blink_on
+                else max(30, SHIELD_ALPHA // 3)
+            )
+            if shield_warning
+            else SHIELD_ALPHA
+        )
         # Protect.png 이미지가 있으면 반투명으로 표시
         if IML.Protect:
             protect_size = max(50, int(90 * camera_zoom))
             protect_scaled = _scale_cached(
                 IML.Protect, (protect_size, protect_size), smooth=False
             ).copy()
-            protect_scaled.set_alpha(SHIELD_ALPHA)
+            protect_scaled.set_alpha(shield_alpha)
             protect_rect = protect_scaled.get_rect(center=shield_center)
             display.blit(protect_scaled, protect_rect)
         else:
             # Protect.png가 없으면 파란 원으로 표시
             pygame.draw.circle(display, (100, 220, 255),
                                (round(shield_center[0]), round(shield_center[1])),
-                               max(20, round(45 * camera_zoom)), 4)
+                               max(
+                                   20,
+                                   round((45 + 5 * shield_pulse) * camera_zoom),
+                               ),
+                               max(2, round(2 + 3 * shield_pulse)))
 
     # =================================================================
     # 📊 고정 UI 그리기 영역 (시야 레이어보다 위에 그려야 선명하게 보입니다)
@@ -9014,7 +9195,7 @@ def GameFrame(practice_mode: bool = False):
             (
                 get_unique_supply_countdown(now)
                 if not is_practice_mode
-                and selected_game_mode not in (GAME_MODE_DEBUG, GAME_MODE_FLAGDOWN)
+                and selected_game_mode != GAME_MODE_DEBUG
                 else None
             ),
             (
@@ -9319,12 +9500,13 @@ def GameFrame(practice_mode: bool = False):
         (255, 190, 150) if heal_cooldown_remaining > 0 else (150, 255, 170),
     )
     healing_icon = IML.HealIcon
-    icon_rect = pygame.Rect(0, 0, 72, 72)
+    icon_rect = pygame.Rect(0, 0, 80, 80)
     icon_rect.center = (
         healing_panel_rect.left + 48,
         healing_panel_rect.top + 42,
     )
     if healing_icon is not None:
+        healing_icon = _scale_cached(healing_icon, (80, 80))
         icon_rect = healing_icon.get_rect(
             center=icon_rect.center
         )

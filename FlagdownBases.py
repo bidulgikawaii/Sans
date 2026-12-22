@@ -99,3 +99,35 @@ def intersects_enemy_flagdown_base(
         map_width_tiles,
         map_height_tiles,
     )
+
+
+def flagdown_combat_is_protected(
+    attacker_team_id,
+    attacker,
+    target_team_id=None,
+    target=None,
+    tile_size=32,
+    map_width_tiles=FLAGDOWN_MAP_WIDTH_TILES,
+    map_height_tiles=FLAGDOWN_MAP_HEIGHT_TILES,
+):
+    if attacker is None or intersects_flagdown_base(
+        attacker_team_id,
+        attacker.get("posX"),
+        attacker.get("posY"),
+        72,
+        72,
+        tile_size,
+        map_width_tiles,
+        map_height_tiles,
+    ):
+        return True
+    return target is not None and intersects_flagdown_base(
+        target_team_id,
+        target.get("posX"),
+        target.get("posY"),
+        72,
+        72,
+        tile_size,
+        map_width_tiles,
+        map_height_tiles,
+    )

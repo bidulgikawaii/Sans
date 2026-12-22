@@ -27,22 +27,26 @@ class LobbyTests(unittest.TestCase):
         host_id = initial_status["host_id"]
         guest_id = "bravo" if host_id == "alpha" else "alpha"
 
-        self.assertEqual(len(options), 3)
-        self.assertEqual(len({option["id"] for option in options}), 3)
-        self.assertEqual(len({option["seed"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]}), 3)
+        self.assertEqual(len(options), 2)
+        self.assertEqual(len({option["id"] for option in options}), 2)
+        self.assertEqual(len({option["seed"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]}), 2)
         self.assertEqual(
             [option["size"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]],
-            ["small", "small", "large"],
+            ["small", "large"],
+        )
+        self.assertEqual(
+            [option["label"] for option in self.lobby.map_options[GAME_MODE_FLAGDOWN]],
+            ["소형 맵 1", "대형 맵 1"],
         )
         self.assertIn(initial_status["host_id"], {"alpha", "bravo"})
         self.assertFalse(self.lobby.vote_map("alpha", []))
-        self.assertFalse(self.lobby.vote_map(guest_id, "map_3"))
-        self.assertTrue(self.lobby.set_map(host_id, "map_3"))
+        self.assertFalse(self.lobby.vote_map(guest_id, "map_2"))
+        self.assertTrue(self.lobby.set_map(host_id, "map_2"))
 
         status = self.lobby.status("bravo")
-        self.assertEqual(status["selected_map"], "map_3")
-        self.assertEqual(status["world_seed"], self.lobby.map_options[GAME_MODE_FLAGDOWN][2]["seed"])
-        self.assertEqual(status["map_options"][2]["votes"], 0)
+        self.assertEqual(status["selected_map"], "map_2")
+        self.assertEqual(status["world_seed"], self.lobby.map_options[GAME_MODE_FLAGDOWN][1]["seed"])
+        self.assertEqual(status["map_options"][1]["votes"], 0)
         self.assertEqual(status["map_vote"], None)
         self.assertEqual(status["map_size"], "large")
         self.assertEqual(status["map_dimensions"], (160, 120))

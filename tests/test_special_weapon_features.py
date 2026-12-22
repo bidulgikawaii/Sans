@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 import pygame
 
+import Server
 from Config import (
     BULLET_MAX_TRAVEL_DISTANCE,
     BLACK_HOLE_RADIUS,
@@ -50,6 +51,69 @@ class SpecialWeaponFeatureTests(unittest.TestCase):
         self.assertEqual(weapon.reserve_ammo, 0)
         self.assertGreaterEqual(weapon.damage, PLAYER_MAX_HP + SHIELD_HP)
         self.assertLess(weapon.fire_interval, 0.45)
+
+    def test_server_consumes_only_the_matching_unique_weapon(self):
+        player = {"third_weapon_id": "Revolver_golden"}
+
+        self.assertFalse(Server._consume_special_weapon(player, "bat"))
+        self.assertEqual(player["third_weapon_id"], "Revolver_golden")
+        self.assertTrue(
+            Server._consume_special_weapon(player, "Revolver_golden")
+        )
+        self.assertIsNone(player["third_weapon_id"])
+
+    def test_used_guns_are_consumed_from_server_requests(self):
+        for weapon_id in (
+            "Revolver_golden",
+            "plasma_cannon",
+            "blackhole_generator",
+        ):
+            with self.subTest(weapon_id=weapon_id):
+                player = {"third_weapon_id": weapon_id}
+                self.assertTrue(
+                    Server._consume_requested_special_weapon(player, weapon_id)
+                )
+                self.assertIsNone(player["third_weapon_id"])
+
+        bat = {"third_weapon_id": "bat"}
+        self.assertFalse(Server._consume_requested_special_weapon(bat, "bat"))
+        self.assertEqual(bat["third_weapon_id"], "bat")
+
+    def test_bat_is_available_only_during_an_owned_attack_and_consumed_on_hit(self):
+        player = {
+            "third_weapon_id": "bat",
+            "melee_attack_weapon_id": "bat",
+            "melee_attack_until": 5.0,
+        }
+
+        self.assertTrue(Server._is_valid_bat_hit(player, "p1", "p1", 4.0))
+        self.assertFalse(Server._is_valid_bat_hit(player, "p1", "p2", 4.0))
+        self.assertFalse(Server._is_valid_bat_hit(player, "p1", "p1", 5.0))
+        self.assertTrue(Server._consume_special_weapon(player, "bat"))
+        self.assertFalse(Server._is_valid_bat_hit(player, "p1", "p1", 4.0))
+
+    def test_unique_effect_hits_are_authorized_only_while_effect_is_active(self):
+        events = {
+            "weapon_effect_events": [
+                {
+                    "owner_id": "p1",
+                    "type": "plasma_beam",
+                    "created_at": 10.0,
+                    "charge_ms": 1000,
+                    "duration_ms": 2000,
+                }
+            ]
+        }
+
+        self.assertTrue(
+            Server._has_active_weapon_effect(events, "p1", "plasma_beam", 12.9)
+        )
+        self.assertFalse(
+            Server._has_active_weapon_effect(events, "p1", "plasma_beam", 13.0)
+        )
+        self.assertFalse(
+            Server._has_active_weapon_effect(events, "p2", "plasma_beam", 12.0)
+        )
 
     def test_projectile_lifetimes_are_reduced_and_bounded(self):
         self.assertLess(WEAPONS["sniper"].bullet_lifetime, float("inf"))

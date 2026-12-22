@@ -33,6 +33,17 @@ def flagdown_supply_x_bounds(progress, map_width, margin=2):
     return center_tile + margin, map_width - margin - 1
 
 
+def flagdown_round_start_supply_x_bounds(previous_winner, map_width):
+    """Place a round-start supply near the team that lost the previous round."""
+    center_tile = map_width // 2
+    if previous_winner in (0, 1):
+        losing_team = 1 - previous_winner
+        if losing_team == 1:
+            return center_tile - 18, center_tile - 8
+        return center_tile + 8, center_tile + 18
+    return center_tile - 5, center_tile + 5
+
+
 def acknowledge_flagdown_skill_rewards(player_state, acknowledged_event_id):
     """Discard rewards the client has applied, without accepting future IDs."""
     if not isinstance(acknowledged_event_id, int) or isinstance(

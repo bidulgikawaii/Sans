@@ -58,7 +58,7 @@ DEFAULT_SETTINGS = {
     "music_enabled": True,
     "owned_skills_only": False,
     "show_sound_zones": False,
-    "show_aim_ray": False,
+    "show_aim_ray": True,
 }
 settings = DEFAULT_SETTINGS.copy()
 key_bindings = DEFAULT_KEY_BINDINGS.copy()

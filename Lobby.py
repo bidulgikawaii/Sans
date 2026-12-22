@@ -122,23 +122,18 @@ class LobbyState:
             first_seed = randomizer.getrandbits(32)
             size_options = (
                 (
-                    tuple(
-                        {
-                            "size": "small",
-                            "label": f"소형 맵 {index + 1}",
-                            "width": FLAGDOWN_MAP_WIDTH_TILES,
-                            "height": FLAGDOWN_MAP_HEIGHT_TILES,
-                        }
-                        for index in range(2)
-                    )
-                    + (
-                        {
-                            "size": "large",
-                            "label": "대형 맵",
-                            "width": FLAGDOWN_LARGE_MAP_WIDTH_TILES,
-                            "height": FLAGDOWN_LARGE_MAP_HEIGHT_TILES,
-                        },
-                    )
+                    {
+                        "size": "small",
+                        "label": "소형 맵 1",
+                        "width": FLAGDOWN_MAP_WIDTH_TILES,
+                        "height": FLAGDOWN_MAP_HEIGHT_TILES,
+                    },
+                    {
+                        "size": "large",
+                        "label": "대형 맵 1",
+                        "width": FLAGDOWN_LARGE_MAP_WIDTH_TILES,
+                        "height": FLAGDOWN_LARGE_MAP_HEIGHT_TILES,
+                    },
                 )
                 if mode == GAME_MODE_FLAGDOWN
                 else MAP_SIZE_OPTIONS

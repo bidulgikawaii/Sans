@@ -93,7 +93,9 @@ from Lobby import LobbyState
 from Zone import MagneticZone
 from GameModes import get_game_mode, get_game_modes, is_game_mode_registered
 from FlareSupply import supply_spawn_requires_leader
+from FlagdownRewards import flagdown_round_start_supply_x_bounds
 from FlagdownBases import (
+    flagdown_combat_is_protected,
     intersects_enemy_flagdown_base,
     intersects_flagdown_base,
 )
@@ -305,15 +307,11 @@ def reset_flagdown_round(events, series, now):
         previous_result = (series.get("round_results") or [{}])[-1]
         previous_winner = previous_result.get("winner_team")
         map_width, map_height = mode_map_dimensions(GAME_MODE_FLAGDOWN)
-        center_tile = map_width // 2
+        min_x, max_x = flagdown_round_start_supply_x_bounds(
+            previous_winner, map_width
+        )
         if previous_winner in (0, 1):
             losing_team = 1 - previous_winner
-            if losing_team == 1:
-                min_x, max_x = center_tile - 18, center_tile - 8
-            else:
-                min_x, max_x = center_tile + 8, center_tile + 18
-        else:
-            min_x, max_x = center_tile - 5, center_tile + 5
         spawn_tile = match_terrain(GAME_MODE_FLAGDOWN).find_safe_spawn(
             min_x, max_x, 2, map_height - 3, rng=random.SystemRandom()
         )
@@ -335,7 +333,7 @@ def reset_flagdown_round(events, series, now):
                 "expires_at": now + SUPPLY_DROP_LIFETIME_MS / 1000,
             }
             if previous_winner in (0, 1):
-                drop["team_id"] = previous_winner
+                drop["team_id"] = losing_team
             events["supply_drops"][drop_id] = drop
 
     return start_next_flagdown_round(series, now)
@@ -431,6 +429,76 @@ def mode_map_dimensions(mode):
     return lobby.map_dimensions(mode)
 
 
+def _player_in_flagdown_base(player_id, player, mode):
+    if mode != GAME_MODE_FLAGDOWN or player is None:
+        return False
+    return intersects_flagdown_base(
+        lobby.team_for(str(player_id)),
+        player.get("posX"),
+        player.get("posY"),
+        72,
+        72,
+        32,
+        *mode_map_dimensions(mode),
+    )
+
+
+def _flagdown_combat_is_protected(attacker_id, target_id, mode):
+    if mode != GAME_MODE_FLAGDOWN:
+        return False
+    attacker_id = str(attacker_id)
+    attacker = players.get(attacker_id)
+    if attacker is None:
+        return True
+    target_key = str(target_id) if isinstance(target_id, (str, int)) else None
+    target = players.get(target_key) if target_key is not None else None
+    target_team_id = lobby.team_for(target_key) if target is not None else None
+    return flagdown_combat_is_protected(
+        lobby.team_for(attacker_id),
+        attacker,
+        target_team_id,
+        target,
+        32,
+        *mode_map_dimensions(mode),
+    )
+
+
+def _consume_special_weapon(player, weapon_id):
+    if player.get("third_weapon_id") != weapon_id:
+        return False
+    player["third_weapon_id"] = None
+    return True
+
+
+def _consume_requested_special_weapon(player, weapon_id):
+    if weapon_id not in (
+        "Revolver_golden",
+        "plasma_cannon",
+        "blackhole_generator",
+    ):
+        return False
+    return _consume_special_weapon(player, weapon_id)
+
+
+def _is_valid_bat_hit(player, attacker_id, player_id, now):
+    return (
+        attacker_id == player_id
+        and player.get("third_weapon_id") == "bat"
+        and player.get("melee_attack_weapon_id") == "bat"
+        and player.get("melee_attack_until", 0.0) > now
+    )
+
+
+def _has_active_weapon_effect(events, owner_id, effect_type, now):
+    for effect in reversed(events["weapon_effect_events"]):
+        if effect.get("owner_id") != owner_id or effect.get("type") != effect_type:
+            continue
+        lifetime_ms = effect.get("duration_ms", 0) + effect.get("charge_ms", 0)
+        if effect.get("created_at", now) + lifetime_ms / 1000 > now:
+            return True
+    return False
+
+
 def match_terrain(mode):
     events = match_events[mode]
     seed = lobby.world_seeds[mode]
@@ -495,8 +563,22 @@ def update_position(pid, mode, packet, now):
         motion.updated = now
         player["position_rejected"] = True
         return
+    in_safe_base = _player_in_flagdown_base(pid, player, mode)
+    if in_safe_base:
+        player["hook_pull"] = None
+        events["reverse"].until.pop(pid, None)
+    else:
+        hook_pull = player.get("hook_pull")
+        if isinstance(hook_pull, dict):
+            hook_owner_id = str(hook_pull.get("owner_id", ""))
+            if _player_in_flagdown_base(
+                hook_owner_id,
+                players.get(hook_owner_id),
+                mode,
+            ):
+                player["hook_pull"] = None
     reversed_input = events["reverse"].until.get(pid, 0) > now
-    holes = (
+    holes = () if in_safe_base else (
         event for event in events["weapon_effect_events"]
         if event["type"] == "blackhole_spawn" and event["owner_id"] != pid
         and now < event["created_at"] + BLACK_HOLE_DURATION_MS / 1000
@@ -541,11 +623,22 @@ def update_reverse_shots(mode, now, pid=None, request=None, previous=None):
         return
     # 첫 위치 동기화 전의 (0, 0) 임시 좌표는 판정에서 제외합니다.
     participants = lobby.match_player_ids[mode] & events["control"].movement.keys()
-    if request is not None and pid in participants and events["control"].settings(pid)["skills"]:
+    if (
+        request is not None
+        and pid in participants
+        and events["control"].settings(pid)["skills"]
+        and not _player_in_flagdown_base(pid, players.get(pid), mode)
+    ):
         reverse.launch(pid, players[pid], request, now)
     if reverse.shots or reverse.until:
+        def reverse_is_friendly(owner_id, target_id):
+            return (
+                is_friendly_fire(mode, owner_id, target_id, lobby)
+                or _flagdown_combat_is_protected(owner_id, target_id, mode)
+            )
+
         reverse.advance(now, events["terrain"], players, participants,
-                        lambda a, b: is_friendly_fire(mode, a, b, lobby), previous)
+                        reverse_is_friendly, previous)
 
 
 def filter_new_skills(packet, player):
@@ -901,7 +994,8 @@ def _game_player_snapshot(player, pid, events, mode, now):
         owner = players.get(owner_id)
         expires = pull.get("expires_at", 0)
         if (owner and owner.get("hp", 0) > 0 and player["hp"] > 0
-                and lobby.mode_for(owner_id) == mode and expires > now):
+                and lobby.mode_for(owner_id) == mode and expires > now
+                and not _flagdown_combat_is_protected(owner_id, pid, mode)):
             player["hook_pull"] = {
                 "owner_id": pull.get("owner_id"),
                 "owner_x": owner.get("posX", 0),
@@ -1513,6 +1607,7 @@ def handle_client(conn, player_id):
                             "spectator_skill_events",
                             "flagdown_used_skills",
                             "weapon_effect_requests",
+                            "third_weapon_use_requests",
                             "destroyed_treasures",
                             "destroyed_furniture",
                         ):
@@ -1700,6 +1795,11 @@ def handle_client(conn, player_id):
                             hook_id is None
                             or hook_id <= 0
                             or players[player_id]["hp"] <= 0
+                            or _player_in_flagdown_base(
+                                player_id,
+                                players[player_id],
+                                mode,
+                            )
                             or now_monotonic
                             < players[player_id]["grab_hook_cooldown_until"]
                         ):
@@ -1733,6 +1833,11 @@ def handle_client(conn, player_id):
                             or target["hp"] <= 0
                             or lobby.mode_for(target_key) != mode
                             or target_key not in lobby.visible_player_ids(player_id)
+                            or _flagdown_combat_is_protected(
+                                player_id,
+                                target_key,
+                                mode,
+                            )
                         ):
                             continue
                         if (
@@ -2097,8 +2202,19 @@ def handle_client(conn, player_id):
             zone_now = time.monotonic()
             player_center_x = players[player_id]["posX"] + 36
             player_center_y = players[player_id]["posY"] + 36
-            if zone_elapsed_ms and not magnetic_zone.is_inside(
-                player_center_x, player_center_y, zone_elapsed_ms
+            in_safe_base = _player_in_flagdown_base(
+                player_id,
+                players[player_id],
+                mode,
+            )
+            if (
+                zone_elapsed_ms
+                and not in_safe_base
+                and not magnetic_zone.is_inside(
+                    player_center_x,
+                    player_center_y,
+                    zone_elapsed_ms,
+                )
             ):
                 if players[player_id]["zone_outside_since"] is None:
                     players[player_id]["zone_outside_since"] = zone_now
@@ -2229,6 +2345,12 @@ def handle_client(conn, player_id):
                     )
                 ):
                     continue
+                if _flagdown_combat_is_protected(
+                    attacker_id,
+                    hit_event.get("target_id"),
+                    mode,
+                ):
+                    continue
                 skill = hit_event.get("skill_source")
                 if skill is not None and not authorized_mine:
                     if (skill not in ("자폭", "폭탄받아라!") or attacker_id != player_id
@@ -2269,6 +2391,31 @@ def handle_client(conn, player_id):
                     hit_event.get("weapon_id"), bullet["weapon_id"] if bullet else None,
                     players[attacker_id].get("weapon_id"), WEAPONS, DEFAULT_WEAPON_ID,
                 )
+                is_bat_hit = hit_weapon_id == "bat" and _is_valid_bat_hit(
+                    players[player_id], attacker_id, player_id, now_monotonic
+                )
+                if hit_weapon_id == "bat" and not is_bat_hit:
+                    continue
+                if (
+                    hit_weapon_id == "Revolver_golden"
+                    and (bullet is None or bullet.get("weapon_id") != hit_weapon_id)
+                ):
+                    continue
+                if (
+                    hit_weapon_id == "blackhole_generator"
+                    and (bullet is None or bullet.get("weapon_id") != hit_weapon_id)
+                    and not _has_active_weapon_effect(
+                        events, attacker_id, "blackhole_spawn", now_monotonic
+                    )
+                ):
+                    continue
+                if (
+                    hit_weapon_id == "plasma_cannon"
+                    and not _has_active_weapon_effect(
+                        events, attacker_id, "plasma_beam", now_monotonic
+                    )
+                ):
+                    continue
                 stun_ms = bullet["stun_ms"] if bullet else 0
                 if hit_event.get("stun_ms") and not stun_ms:
                     continue
@@ -2291,30 +2438,6 @@ def handle_client(conn, player_id):
                     target = players.get(target_id)
                     if target is None or target["hp"] <= 0:
                         continue
-                    if mode == GAME_MODE_FLAGDOWN:
-                        attacker = players.get(attacker_id)
-                        if (
-                            attacker is None
-                            or intersects_flagdown_base(
-                                lobby.team_for(attacker_id),
-                                attacker.get("posX", 0),
-                                attacker.get("posY", 0),
-                                72,
-                                72,
-                                32,
-                                *mode_map_dimensions(mode),
-                            )
-                            or intersects_flagdown_base(
-                                lobby.team_for(target_id),
-                                target.get("posX", 0),
-                                target.get("posY", 0),
-                                72,
-                                72,
-                                32,
-                                *mode_map_dimensions(mode),
-                            )
-                        ):
-                            continue
                     try:
                         clone_x = float(hit_event["impact_x"])
                         clone_y = float(hit_event["impact_y"])
@@ -2389,6 +2512,8 @@ def handle_client(conn, player_id):
                     if clone_damage <= 0:
                         continue
                     clone["hp"] -= clone_damage
+                    if is_bat_hit:
+                        _consume_special_weapon(players[player_id], "bat")
                     linked_target_id = clone["linked_player_id"]
                     linked_target = players.get(linked_target_id)
                     previous_linked_hp = (
@@ -2495,16 +2620,6 @@ def handle_client(conn, player_id):
                     or target["hp"] <= 0
                 ):
                     continue
-                if mode == GAME_MODE_FLAGDOWN and intersects_flagdown_base(
-                    target.get("team_id"),
-                    target.get("posX"),
-                    target.get("posY"),
-                    72,
-                    72,
-                    32,
-                    *mode_map_dimensions(mode),
-                ):
-                    continue
                 attacker_id = hit_event.get("attacker_id", player_id)
                 if (
                     not isinstance(attacker_id, str)
@@ -2513,33 +2628,6 @@ def handle_client(conn, player_id):
                     continue
                 if is_friendly_fire(mode, attacker_id, target_id, lobby):
                     continue
-                if mode == GAME_MODE_FLAGDOWN:
-                    attacker = players.get(attacker_id)
-                    attacker_team = lobby.team_for(attacker_id)
-                    target_team = lobby.team_for(target_id)
-                    attacker_in_safe_base = (
-                        attacker is not None
-                        and intersects_flagdown_base(
-                            attacker_team,
-                            attacker.get("posX", 0),
-                            attacker.get("posY", 0),
-                            72,
-                            72,
-                            32,
-                            *mode_map_dimensions(mode),
-                        )
-                    )
-                    target_in_safe_base = intersects_flagdown_base(
-                        target_team,
-                        target.get("posX", 0),
-                        target.get("posY", 0),
-                        72,
-                        72,
-                        32,
-                        *mode_map_dimensions(mode),
-                    )
-                    if attacker_in_safe_base or target_in_safe_base:
-                        continue
                 if (
                     hit_weapon_id == "plasma_cannon"
                     and now_monotonic
@@ -2586,12 +2674,6 @@ def handle_client(conn, player_id):
                     and hit_weapon_id != "Revolver_golden"
                 ):
                     damage *= HEADSHOT_DAMAGE_MULTIPLIER
-                is_bat_hit = (
-                    attacker_id == player_id
-                    and hit_weapon_id == "bat"
-                    and players[player_id].get("melee_attack_weapon_id") == "bat"
-                    and players[player_id].get("melee_attack_until", 0.0) > now_monotonic
-                )
                 previous_hp = target["hp"]
                 if is_bat_hit:
                     damage = previous_hp + target.get("shield_hp", 0)
@@ -2623,6 +2705,8 @@ def handle_client(conn, player_id):
                     "weapon_id": hit_weapon_id,
                     "scythe_explosion": scythe_explosion,
                 })
+                if is_bat_hit:
+                    _consume_special_weapon(players[player_id], "bat")
                 if (
                     previous_hp > 0
                     and target["hp"] <= 0
@@ -2689,6 +2773,8 @@ def handle_client(conn, player_id):
                     )
 
             with player_lock:
+                packet_third_weapon_id = players[player_id].get("third_weapon_id")
+                accepted_third_weapon_shot = None
                 for bullet in (
                     client_data.get("bullets", [])
                     if (
@@ -2710,6 +2796,13 @@ def handle_client(conn, player_id):
                         bullet_event["weapon_id"] = players[player_id].get(
                             "weapon_id", DEFAULT_WEAPON_ID
                         )
+                    if bullet_event["weapon_id"] in SPECIAL_CRATE_WEAPONS:
+                        if (
+                            bullet_event["weapon_id"]
+                            not in ("blackhole_generator", "Revolver_golden")
+                            or packet_third_weapon_id != bullet_event["weapon_id"]
+                        ):
+                            continue
                     bullet_event["stun_ms"] = STUN_DURATION_MS if bullet_event.get("stun_ms") else 0
                     bullet_event["damage"] = attack_damage(bullet_event["weapon_id"], bullet_event, None, False)
                     if bullet_event["stun_ms"]:
@@ -2738,11 +2831,25 @@ def handle_client(conn, player_id):
                         events["client_bullet_tokens"][player_id, client_bullet_token] = verified
                     events["next_bullet_event_id"] += 1
                     events["bullet_events"].append(bullet_event)
+                    if bullet_event["weapon_id"] in (
+                        "blackhole_generator",
+                        "Revolver_golden",
+                    ):
+                        accepted_third_weapon_shot = bullet_event["weapon_id"]
+                if accepted_third_weapon_shot is not None:
+                    _consume_special_weapon(
+                        players[player_id], accepted_third_weapon_shot
+                    )
                 effect_requests = client_data.get("weapon_effect_requests", [])
                 if (
                     effect_requests and isinstance(effect_requests, list)
                     and players[player_id]["hp"] > 0
                     and time.monotonic() >= players[player_id].get("stunned_until", 0.0)
+                    and not _player_in_flagdown_base(
+                        player_id,
+                        players[player_id],
+                        mode,
+                    )
                 ):
                     map_width, map_height = mode_map_dimensions(mode)
                     for request in effect_requests[:8]:
@@ -2814,6 +2921,27 @@ def handle_client(conn, player_id):
                         })
                         events["weapon_effect_events"].append(effect)
                         events["next_weapon_effect_event_id"] += 1
+                        if effect_type == "plasma_beam":
+                            _consume_special_weapon(
+                                players[player_id], "plasma_cannon"
+                            )
+                third_weapon_use_requests = client_data.get(
+                    "third_weapon_use_requests", []
+                )
+                if (
+                    isinstance(third_weapon_use_requests, list)
+                    and players[player_id]["hp"] > 0
+                    and time.monotonic() >= players[player_id].get("stunned_until", 0.0)
+                    and not _player_in_flagdown_base(
+                        player_id,
+                        players[player_id],
+                        mode,
+                    )
+                ):
+                    for weapon_id in third_weapon_use_requests[:3]:
+                        _consume_requested_special_weapon(
+                            players[player_id], weapon_id
+                        )
                 skill_events = client_data.get("spectator_skill_events", [])
                 if skill_events and isinstance(skill_events, list) and (
                     (players[player_id]["hp"] > 0 or suicide_detonated)

@@ -2,6 +2,7 @@ import unittest
 
 import pygame
 
+from Config import PLASMA_BEAM_HITBOX_PADDING
 from CombatMechanics import (
     apply_shield_activation,
     expire_shield,
@@ -81,6 +82,24 @@ class PlasmaBeamCollisionTests(unittest.TestCase):
         self.assertTrue(
             plasma_beam_intersects_rect(
                 *beam, pygame.Rect(145, 92, 20, 16), padding=12, start_offset=24
+            )
+        )
+
+    def test_plasma_hitbox_padding_includes_a_wider_damage_radius(self):
+        beam = (100, 100, 300, 100, 1, 0)
+        near_beam = pygame.Rect(145, 116, 20, 8)
+
+        self.assertFalse(
+            plasma_beam_intersects_rect(
+                *beam, near_beam, padding=12, start_offset=24
+            )
+        )
+        self.assertTrue(
+            plasma_beam_intersects_rect(
+                *beam,
+                near_beam,
+                padding=PLASMA_BEAM_HITBOX_PADDING,
+                start_offset=24,
             )
         )
 

@@ -24,11 +24,13 @@ from SkillAndSlot import (
     complete_flagdown_loadout,
     flagdown_pick_control_rects,
     flagdown_pick_remaining_ms,
+    flagdown_weapon_button_rects,
     flagdown_skill_card_rects,
     flagdown_skill_scroll_limits,
     flagdown_skill_viewport_rect,
     clamp_flagdown_skill_scroll,
 )
+from Weapon import PRIMARY_WEAPON_IDS
 
 
 class FlagdownPickUITests(unittest.TestCase):
@@ -108,6 +110,26 @@ class FlagdownPickUITests(unittest.TestCase):
                 not first.colliderect(second)
                 for index, first in enumerate(card_rects.values())
                 for second in list(card_rects.values())[index + 1:]
+            )
+        )
+
+    def test_flagdown_weapon_buttons_fit_in_one_row(self):
+        button_rects = flagdown_weapon_button_rects(
+            SCREEN_WIDTH,
+            PRIMARY_WEAPON_IDS,
+        )
+        rects = list(button_rects.values())
+
+        self.assertEqual(tuple(button_rects), PRIMARY_WEAPON_IDS)
+        self.assertTrue(
+            all(rect.left >= 0 and rect.right <= SCREEN_WIDTH for rect in rects)
+        )
+        self.assertTrue(all(rect.top == 158 and rect.bottom == 214 for rect in rects))
+        self.assertTrue(
+            all(
+                not first.colliderect(second)
+                for index, first in enumerate(rects)
+                for second in rects[index + 1:]
             )
         )
 

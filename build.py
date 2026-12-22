@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 
 from NetworkConfig import ONLINE_FILE, read_online_profile
@@ -40,6 +41,14 @@ def ensure_required_paths() -> None:
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
         raise FileNotFoundError("Missing build input: " + ", ".join(missing))
+
+
+def ensure_pyinstaller_available() -> None:
+    if find_spec("PyInstaller") is None:
+        raise ModuleNotFoundError(
+            f"PyInstaller is not installed for {sys.executable}. "
+            f'Install it with: "{sys.executable}" -m pip install pyinstaller'
+        )
 
 
 def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
@@ -84,6 +93,7 @@ def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
 
 def main() -> int:
     try:
+        ensure_pyinstaller_available()
         ensure_required_paths()
         run_pyinstaller("TheTest.py", APP_NAME, windowed=True)
         run_pyinstaller(
@@ -94,8 +104,9 @@ def main() -> int:
         run_pyinstaller("Server.py", SERVER_NAME, windowed=False)
     except FileNotFoundError as error:
         print(f"Build failed: {error}", file=sys.stderr)
-        print("Install dependencies with: python -m pip install -r requirements.txt", file=sys.stderr)
-        print("Install PyInstaller with: python -m pip install pyinstaller", file=sys.stderr)
+        return 1
+    except ModuleNotFoundError as error:
+        print(f"Build failed: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:
         print(f"PyInstaller failed with exit code {error.returncode}.", file=sys.stderr)

@@ -422,18 +422,24 @@ class LobbyState:
         mode_id = self.mode_for(player_id)
         return bool(mode_id and get_game_mode(mode_id).zone_enabled)
 
+    def match_status(self, mode):
+        """게임 중에는 로비 명단, 투표 결과와 팀별 인원을 다시 만들지 않습니다."""
+        self._update_start_state(mode)
+        if not self.started[mode]:
+            self._refresh_world_seed(mode)
+        started_at = self.started_at[mode]
+        return {
+            "elapsed_ms": max(0, round((time.monotonic() - started_at) * 1000)) if started_at else 0,
+            "weather": self.world_weather[mode],
+        }
+
     def status(self, player_id=None, mode=None):
         if mode is None:
             mode = self.mode_for(player_id) if player_id is not None else GAME_MODE_NORMAL
         mode = mode if is_game_mode_registered(mode) else GAME_MODE_NORMAL
-        self._update_start_state(mode)
+        match = self.match_status(mode)
         start_at = self.start_at[mode]
-        started_at = self.started_at[mode]
         countdown_ms = max(0, round((start_at - time.monotonic()) * 1000)) if start_at else 0
-        elapsed_ms = (
-            max(0, round((time.monotonic() - started_at) * 1000))
-            if started_at else 0
-        )
         player_ids = self._player_ids(mode)
         ready_count = len(player_ids & self.ready_players)
         total_players = len(player_ids)
@@ -445,7 +451,6 @@ class LobbyState:
             )
             for option in self.map_options[mode]
         }
-        self._refresh_world_seed(mode)
         selected_option = next(
             (
                 option
@@ -475,7 +480,7 @@ class LobbyState:
             "mode": mode,
             "started": self.started[mode],
             "world_seed": self.world_seeds[mode],
-            "weather": self.world_weather[mode],
+            **match,
             "map_size": selected_option["size"] if selected_option else "medium",
             "map_dimensions": self.map_dimensions(mode),
             "map_options": [
@@ -510,7 +515,6 @@ class LobbyState:
             },
             "accepting_players": not self.started[mode] and start_at is None,
             "countdown_ms": countdown_ms,
-            "elapsed_ms": elapsed_ms,
             "ready_count": ready_count,
             "all_ready": all_ready,
             "can_confirm": can_confirm,

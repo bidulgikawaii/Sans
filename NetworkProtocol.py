@@ -43,6 +43,22 @@ def loads(payload):
     return result
 
 
+def load_game_response(payload):
+    """공통 경기 정보는 한 번만 해석하고 기존 플레이어별 조회 형식을 유지합니다."""
+    message = loads(payload)
+    if message.get("type") != "match_snapshot":
+        return message
+    players = message.get("players")
+    shared = message.get("shared")
+    if not isinstance(players, dict) or not isinstance(shared, dict):
+        raise ValueError("invalid match snapshot")
+    for player in players.values():
+        if not isinstance(player, dict):
+            raise ValueError("invalid player snapshot")
+        player.update(shared)
+    return players
+
+
 class FramedSocket:
     """기존 send/recv 호출을 길이 프리픽스가 있는 메시지로 감쌉니다."""
 
@@ -70,12 +86,19 @@ class FramedSocket:
         return self._receive_exactly(payload_size)
 
     def _receive_exactly(self, size, allow_clean_eof=False):
-        chunks = bytearray()
+        if not size:
+            return b""
+        first = self.connection.recv(size)
+        if len(first) == size:
+            return first
+        if not first:
+            if allow_clean_eof:
+                return b""
+            raise ConnectionError("connection closed before packet was complete")
+        chunks = bytearray(first)
         while len(chunks) < size:
             chunk = self.connection.recv(size - len(chunks))
             if not chunk:
-                if allow_clean_eof and not chunks:
-                    return b""
                 raise ConnectionError("connection closed before packet was complete")
             chunks.extend(chunk)
         return bytes(chunks)

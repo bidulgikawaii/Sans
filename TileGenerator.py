@@ -41,15 +41,17 @@ DEFAULT_TILE_SIZE = 32
 
 # 지형 생성 결과를 충돌·시야 판정에도 공유해 화면과 게임 규칙이 같은 맵을 참조하게 합니다.
 class Tile:
+    __slots__ = ("tile_type", "is_walkable")
+
     def __init__(self, tile_type, is_walkable):
         # [커스텀 가능] 새 타일 종류의 번호와 이동 가능 여부를 설정합니다.
         self.tile_type = tile_type
         self.is_walkable = is_walkable
 
 class TileGenerator(TileRenderingMixin):
-    def __init__(self, tile_size=DEFAULT_TILE_SIZE, *, headless=False):
+    def __init__(self, tile_size=DEFAULT_TILE_SIZE, *, headless=False, image_loader=None):
         self.headless = headless
-        self.IML = None if headless else Imageload()
+        self.IML = None if headless else (image_loader if image_loader is not None else Imageload())
         self.tile_size = tile_size
         # [커스텀 가능] 타일 번호별 Surface를 등록하는 딕셔너리입니다.
         self.tile_images = {}
@@ -66,9 +68,7 @@ class TileGenerator(TileRenderingMixin):
         self._floor_variant_by_position = {}
         # 플레이어와 목표 지점의 타일 단위 시야 판정 캐시입니다.
         self._visibility_cache = {}
-        # 시야 계산에 사용할 벽 타일 목록입니다.
-        self._vision_wall_rects = None
-        self._vision_wall_buckets = None
+        self._vision_wall_buckets = {}
         
         # 이미지 풀링 생성
         if not headless:
@@ -180,12 +180,9 @@ class TileGenerator(TileRenderingMixin):
         self._place_central_water()
         self._place_water_ponds()
 
-        if getattr(self, "headless", False):
-            return
-        self._build_world_surface()
-        self._visibility_cache.clear()
-        self._vision_wall_rects = None
-        self._vision_wall_buckets = None
+        self._reset_visibility()
+        if not getattr(self, "headless", False):
+            self._build_world_surface()
 
     def generate_flagdown_map(self, width_tiles, height_tiles, seed_value=None):
         """중앙 점령 구역과 좌우 대칭 엄폐물이 있는 플래그다운 전용 맵을 만듭니다."""
@@ -317,6 +314,7 @@ class TileGenerator(TileRenderingMixin):
         ):
             self._place_large_flagdown_cover(center_x, center_y)
 
+        self._reset_visibility()
         if getattr(self, "headless", False):
             return
         self._build_world_surface()
@@ -369,9 +367,6 @@ class TileGenerator(TileRenderingMixin):
         )
         self._scaled_world_surface = None
         self._scaled_world_zoom = None
-        self._visibility_cache.clear()
-        self._vision_wall_rects = None
-        self._vision_wall_buckets = None
 
     def _place_large_flagdown_cover(self, center_x, center_y):
         def place(tile_type, x, y):
@@ -421,14 +416,21 @@ class TileGenerator(TileRenderingMixin):
 
     def _place_bushes(self):
         """집과 외곽 벽을 피해 여러 클러스터로 은신용 덤불을 배치합니다."""
+        house_tiles = {
+            (x, y)
+            for house in self.house_rects
+            for y in range(house.top, house.bottom)
+            for x in range(house.left, house.right)
+        }
         available = {
             (x, y)
             for y in range(1, self.map_height - 1)
             for x in range(1, self.map_width - 1)
-            if self.map_data[(x, y)].tile_type == 0
-            and not any(house.collidepoint(x, y) for house in self.house_rects)
+            if self.map_data[(x, y)].tile_type == 0 and (x, y) not in house_tiles
         }
         centers = list(available)
+        # 지역 탐색 후 원래의 순서대로 섞어 같은 시드의 배치를 유지합니다.
+        order = {position: index for index, position in enumerate(centers)}
         self._rng.shuffle(centers)
         placed = 0
 
@@ -437,10 +439,12 @@ class TileGenerator(TileRenderingMixin):
                 continue
             radius = self._rng.randint(MAP_BUSH_CLUSTER_RADIUS_MIN, MAP_BUSH_CLUSTER_RADIUS_MAX)
             cluster = [
-                (tile_x, tile_y)
-                for tile_x, tile_y in available
-                if (tile_x - center_x) ** 2 + (tile_y - center_y) ** 2 <= radius ** 2
+                (x, y)
+                for y in range(center_y - radius, center_y + radius + 1)
+                for x in range(center_x - radius, center_x + radius + 1)
+                if (x, y) in available and (x - center_x) ** 2 + (y - center_y) ** 2 <= radius ** 2
             ]
+            cluster.sort(key=order.__getitem__)
             self._rng.shuffle(cluster)
             for tile_x, tile_y in cluster:
                 if placed >= MAP_BUSH_COUNT:
@@ -626,8 +630,11 @@ class TileGenerator(TileRenderingMixin):
             fov_angle,
             vision_width,
         )
-        if cache_key in self._visibility_cache:
-            return self._visibility_cache[cache_key]
+        cached = self._visibility_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if len(self._visibility_cache) >= 20000:
+            self._visibility_cache.clear()
 
         if not self._is_point_in_vision_shape(
             player_x,
@@ -646,8 +653,6 @@ class TileGenerator(TileRenderingMixin):
         # 모양 안에 있어도 벽이 사이에 있으면 보이지 않습니다.
         is_visible = not self._is_wall_between(player_x, player_y, point_x, point_y)
         self._visibility_cache[cache_key] = is_visible
-        if len(self._visibility_cache) > 20000:
-            self._visibility_cache.clear()
         return is_visible
 
     def _is_point_in_vision_shape(
@@ -695,6 +700,66 @@ class TileGenerator(TileRenderingMixin):
             **vision_options,
         )
 
+    def _reset_visibility(self):
+        self._visibility_cache.clear()
+        self._vision_wall_buckets = {}
+
+    def _wall_runs(self, bucket_x, bucket_y):
+        """8×8 구역 안에서 빈틈 없이 이어진 가로·세로 벽만 묶습니다."""
+        key = (bucket_x, bucket_y)
+        cached = self._vision_wall_buckets.get(key)
+        if cached is not None:
+            return cached
+        walls = {
+            (x, y)
+            for y in range(bucket_y * 8, bucket_y * 8 + 8)
+            for x in range(bucket_x * 8, bucket_x * 8 + 8)
+            if (tile := self.map_data.get((x, y))) and tile.tile_type in (1, 7, 8)
+        }
+        runs = []
+        for x, y in sorted(walls):
+            if (x, y) not in walls:
+                continue
+            walls.remove((x, y))
+            end_x, end_y = x + 1, y + 1
+            while (end_x, y) in walls:
+                walls.remove((end_x, y))
+                end_x += 1
+            if end_x == x + 1:
+                while (x, end_y) in walls:
+                    walls.remove((x, end_y))
+                    end_y += 1
+            runs.append((x, y, end_x, end_y))
+        self._vision_wall_buckets[key] = runs
+        return runs
+
+    def _shadow_walls(self, px, py, search_radius, bounds):
+        size = self.tile_size
+        # 기존 타일 중심 거리 조건과 시야 도형의 외접 사각형을 함께 적용합니다.
+        left, top, right, bottom = bounds
+        x0 = max(0, math.floor(left / size), math.ceil((px - search_radius) / size - 0.5))
+        y0 = max(0, math.floor(top / size), math.ceil((py - search_radius) / size - 0.5))
+        x1 = min(self.map_width, math.ceil(right / size), math.floor((px + search_radius) / size + 0.5))
+        y1 = min(self.map_height, math.ceil(bottom / size), math.floor((py + search_radius) / size + 0.5))
+        for by in range(y0 // 8, (y1 + 7) // 8):
+            for bx in range(x0 // 8, (x1 + 7) // 8):
+                for x, y, end_x, end_y in self._wall_runs(bx, by):
+                    if x >= x1 or y >= y1 or end_x <= x0 or end_y <= y0:
+                        continue
+                    left, top = max(x, x0) * size, max(y, y0) * size
+                    right, bottom = min(end_x, x1) * size, min(end_y, y1) * size
+                    width, height = right - left, bottom - top
+                    # 가까이 붙어 벽 양 끝이 넓게 벌어지면 기존 타일별 투영을 유지합니다.
+                    if (
+                        left <= px <= right and top - width <= py <= bottom + width
+                        or top <= py <= bottom and left - height <= px <= right + height
+                    ):
+                        for tx in range(left, right, size):
+                            for ty in range(top, bottom, size):
+                                yield tx, ty, tx + size, ty + size
+                    else:
+                        yield left, top, right, bottom
+
     def get_visibility_polygon(
         self,
         player_x,
@@ -740,43 +805,14 @@ class TileGenerator(TileRenderingMixin):
 
         visible_shape = Polygon(points)
 
-        # 2. 가까운 벽만 그림자로 만들어 시야에서 제거합니다.
-        if self._vision_wall_rects is None:
-            self._vision_wall_rects = [
-                (x * self.tile_size, y * self.tile_size, (x + 1) * self.tile_size, (y + 1) * self.tile_size)
-                for (x, y), tile in self.map_data.items() if tile.tile_type in (1, 7, 8)
-            ]
-            bucket_size = self.tile_size * 8
-            buckets = {}
-            for wall in self._vision_wall_rects:
-                key = (int(wall[0] // bucket_size), int(wall[1] // bucket_size))
-                buckets.setdefault(key, []).append(wall)
-            self._vision_wall_buckets = buckets
-
-        # [최적화] 저격총 같은 긴 시야는 시야각 폭만 체크 (좌우 side width)
-        # 직선 시야는 width가 좁으므로, 중앙 방향 근처만 체크하면 됨
-        if vision_shape == VISION_LINE:
-            # 직선 시야: 중앙 광선 기준으로 좌우만 체크
-            search_radius = max(max_radius * 0.3, width)  # 시야 폭 기준으로 검색
-        else:
-            # 원형/원뿔/사각형: 기존 대로 처리
-            search_radius = max_radius + self.tile_size
-        
-        bucket_size = self.tile_size * 8
-        min_bucket_x = int((player_x - search_radius) // bucket_size)
-        max_bucket_x = int((player_x + search_radius) // bucket_size)
-        min_bucket_y = int((player_y - search_radius) // bucket_size)
-        max_bucket_y = int((player_y + search_radius) // bucket_size)
-        nearby_walls = (
-            wall
-            for bucket_y in range(min_bucket_y, max_bucket_y + 1)
-            for bucket_x in range(min_bucket_x, max_bucket_x + 1)
-            for wall in self._vision_wall_buckets.get((bucket_x, bucket_y), ())
+        search_radius = (
+            max(max_radius * 0.3, width)
+            if vision_shape == VISION_LINE else max_radius + self.tile_size
         )
         shadows = []
-        for left, top, right, bottom in nearby_walls:
-            if abs((left + right) / 2 - player_x) > search_radius or abs((top + bottom) / 2 - player_y) > search_radius:
-                continue
+        for left, top, right, bottom in self._shadow_walls(
+            player_x, player_y, search_radius, visible_shape.bounds
+        ):
             corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
             far_corners = []
             for corner_x, corner_y in corners:
@@ -934,9 +970,9 @@ class TileGenerator(TileRenderingMixin):
         """빠른 총알이 벽을 통과하지 않도록 이동 구간을 작은 점으로 검사합니다."""
         distance = math.hypot(end_x - start_x, end_y - start_y)
         steps = max(1, math.ceil(distance / max(1, self.tile_size / 4)))
+        point_rect = pygame.Rect(0, 0, radius * 2, radius * 2)
         for step in range(steps + 1):
             progress = step / steps
-            point_rect = pygame.Rect(0, 0, radius * 2, radius * 2)
             point_rect.center = (
                 round(start_x + (end_x - start_x) * progress),
                 round(start_y + (end_y - start_y) * progress),
@@ -969,8 +1005,16 @@ class TileGenerator(TileRenderingMixin):
 
     def refresh_world_surface(self, changed_tiles=None):
         """변경 타일만 다시 그린 뒤 시야 캐시를 비웁니다."""
-        if changed_tiles is not None:
-            self.map_revision += 1
+        self.map_revision += 1
+        if changed_tiles is None:
+            self._reset_visibility()
+        else:
+            changed_tiles = tuple(changed_tiles)
+            self._visibility_cache.clear()
+            for tile_x, tile_y in changed_tiles:
+                self._vision_wall_buckets.pop((tile_x // 8, tile_y // 8), None)
+        if getattr(self, "headless", False):
+            return
         if changed_tiles is None or self.world_surface is None:
             self._build_world_surface()
         else:
@@ -980,9 +1024,6 @@ class TileGenerator(TileRenderingMixin):
                     self._draw_world_tile(tile_x, tile_y, tile)
             self._scaled_world_surface = None
             self._scaled_world_zoom = None
-        self._visibility_cache.clear()
-        self._vision_wall_rects = None
-        self._vision_wall_buckets = None
 
     def destroy_treasure_at(self, rect):
         """총알이 맞은 보물상자를 제거하고 맵을 다시 합성합니다."""

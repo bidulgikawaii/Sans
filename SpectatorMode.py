@@ -74,9 +74,11 @@ class SpectatorMode:
         if self.selected_player_id not in alive_players:
             self.selected_player_id = alive_players[0] if alive_players else None
 
-    def update_snapshot(self, players):
+    def update_snapshot(self, players, viewer_id=None):
         now = pygame.time.get_ticks()
-        for owner_id, player_info in players.items():
+        # 경기 서버는 전체 발사·스킬 목록을 모든 플레이어에게 동일하게 제공합니다.
+        sources = ((viewer_id, players[viewer_id]),) if viewer_id in players else players.items()
+        for owner_id, player_info in sources:
             for event in player_info.get("bullets", []):
                 event_id = event.get("event_id")
                 if event_id is None or event_id in self.seen_bullet_ids:

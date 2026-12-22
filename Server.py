@@ -1,4 +1,4 @@
-import copy
+from collections import deque
 import math
 import os
 import socket
@@ -28,7 +28,6 @@ from Config import (
     FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
-    FLAGDOWN_MAP_HEIGHT_TILES,
     FLAGDOWN_RESPAWN_MS,
     MINE_ARM_DELAY_MS,
     MINE_BLAST_RADIUS,
@@ -39,7 +38,6 @@ from Config import (
     MELEE_ATTACK_DURATION_MS,
     SUPPLY_DROP_RADIUS,
     SUPPLY_DROP_LIFETIME_MS,
-    SUPPLY_DROP_WARNING_MS,
     BUSH_LEAF_INTERVAL_MS,
     GAME_MODE_DEBUG,
     GAME_MODE_DEATHMATCH,
@@ -100,10 +98,6 @@ from FlagdownBases import (
 )
 from NetworkProtocol import FramedSocket
 from NetworkValues import parse_network_float, parse_network_int
-from FlagdownRewards import (
-    acknowledge_flagdown_skill_rewards,
-    update_flagdown_skill_rewards,
-)
 from FlagdownRounds import (
     new_flagdown_series,
     resolve_flagdown_round,
@@ -116,7 +110,6 @@ from FlagdownSkillSelection import (
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
     expire_flagdown_pick,
-    flagdown_pick_remaining_ms,
     flagdown_pick_reveal_remaining_ms,
     flagdown_skill_selection_snapshot,
 )
@@ -158,11 +151,13 @@ def new_match_events():
         "reverse": ReverseRound(),
         "armed_bombs": {},
         "terrain": None,
-        "bullet_events": [],
+        "sent_event_ids": {},
+        "bullet_events": deque(),
         "next_bullet_event_id": 1,
-        "weapon_effect_events": [],
+        "weapon_effect_events": deque(maxlen=128),
         "next_weapon_effect_event_id": 1,
-        "spectator_skill_events": [],
+        "spectator_skill_events": deque(maxlen=128),
+        "next_bullet_cleanup": 0.0,
         "next_spectator_skill_event_id": 1,
         "verified_bullet_events": {},
         "client_bullet_tokens": {},
@@ -173,18 +168,18 @@ def new_match_events():
         "destroyed_treasures": set(),
         "destroyed_furniture": set(),
         "rune_alerts": [],
-        "kill_events": [],
+        "kill_events": deque(maxlen=12),
         "next_kill_event_id": 1,
         "kill_scores": {},
-        "damage_events": [],
+        "damage_events": deque(maxlen=32),
         "scythe_marks": {},
         "next_damage_event_id": 1,
         "supply_drops": {},
         "next_supply_drop_id": 1,
-        "supply_collection_events": [],
+        "supply_collection_events": deque(maxlen=64),
         "next_supply_collection_id": 1,
         "last_special_weapon_id": None,
-        "bush_leaf_events": [],
+        "bush_leaf_events": deque(maxlen=64),
         "next_bush_leaf_event_id": 1,
         "mines": [],
         "next_mine_id": 1,
@@ -752,6 +747,264 @@ def get_last_match_player(mode, match_started, active_match_player_ids):
     return next(iter(active_match_player_ids))
 
 
+_EVENT_STREAMS = (
+    ("bullets", "bullet_events", "next_bullet_event_id"),
+    ("spectator_skill_events", "spectator_skill_events", "next_spectator_skill_event_id"),
+    ("weapon_effect_events", "weapon_effect_events", "next_weapon_effect_event_id"),
+)
+
+
+def _start_event_streams(events, player_id):
+    # 입장 전에 발생한 이벤트는 보내지 않습니다.
+    events["sent_event_ids"][player_id] = {
+        name: events[counter] - 1 for name, _, counter in _EVENT_STREAMS
+    }
+
+
+def _with_age(event, now):
+    return {**event, "age_ms": max(0, round((now - event["created_at"]) * 1000))}
+
+
+def _pending_events(events, viewer, visible_ids, now):
+    """마지막으로 보낸 이벤트까지만 역순 탐색하고 전송 순서를 복구합니다."""
+    cursors = events["sent_event_ids"]
+    sent = cursors.setdefault(viewer, {})
+    pending = {}
+    for name, field, _ in _EVENT_STREAMS:
+        last_id = sent.get(name, 0)
+        batch = []
+        for event in reversed(events[field]):
+            if event["event_id"] <= last_id:
+                break
+            batch.append(_with_age(event, now))
+        if batch:
+            sent[name] = batch[0]["event_id"]
+            batch.reverse()
+        pending[name] = batch
+
+    # 느린 관전자도 받아야 하므로 모든 참가자에게 보낸 총알만 폐기합니다.
+    bullets = events["bullet_events"]
+    if bullets and visible_ids:
+        delivered = min(cursors.get(pid, {}).get("bullets", 0) for pid in visible_ids)
+        while bullets and bullets[0]["event_id"] <= delivered:
+            bullets.popleft()
+    return pending
+
+
+def _round_snapshot(series, now, player_count, spectator):
+    elapsed = (
+        max(0, round((now - series["round_started_at"]) * 1000))
+        if series["phase"] == "active" else 0
+    )
+    data = {
+        "flagdown_round_number": series["round_number"],
+        "flagdown_phase": series["phase"],
+        "flagdown_pick_reveal_remaining_ms": flagdown_pick_reveal_remaining_ms(series, now),
+        "flagdown_remaining_ms": max(0, series["round_duration_ms"] - elapsed),
+        "flagdown_round_wins": dict(series["round_wins"]),
+        "flagdown_round_result": dict(series.get("round_result", {})),
+        "flagdown_skill_loadouts": {
+            str(pid): dict(loadout) for pid, loadout in series["skill_loadouts"].items()
+        },
+        "flagdown_pick_ready_count": len(series["pick_ready_players"]),
+        "flagdown_pick_player_count": player_count,
+    }
+    if spectator:
+        data["flagdown_result_ready_count"] = len(series["result_ready_players"])
+    else:
+        data.update(
+            flagdown_round_elapsed_ms=elapsed,
+            flagdown_round_duration_ms=series["round_duration_ms"],
+            flagdown_round_results=list(series["round_results"]),
+        )
+    return data
+
+
+def _game_events(events, now, sent):
+    data = {
+        "destroyed_treasures": list(events["destroyed_treasures"]),
+        "destroyed_furniture": list(events["destroyed_furniture"]),
+        "rune_alerts": [
+            (x, y, max(0, round((expires - now) * 1000)))
+            for x, y, expires in events["rune_alerts"]
+        ],
+        "supply_drops": [
+            {
+                **drop,
+                "warning_remaining_ms": max(0, round((drop["warning_until"] - now) * 1000)),
+                "expires_remaining_ms": max(0, round((drop["expires_at"] - now) * 1000)),
+            }
+            for drop in events["supply_drops"].values()
+        ],
+    }
+    # 관전 중에는 아래 기록을 소비하지 않습니다. 복귀 시 마지막으로 본 이벤트부터 이어집니다.
+    for field in ("kill_events", "damage_events", "supply_collection_events",
+                  "bush_leaf_events", "mine_blast_events"):
+        history = list(events[field])
+        if sent is not None and history:
+            # 지뢰는 설치 순서와 폭발 순서가 다르므로 ID의 크기가 아닌 위치로 구분합니다.
+            key = "mine_id" if field == "mine_blast_events" else "event_id"
+            last_id = sent.get(field)
+            sent[field] = history[-1][key]
+            for index in range(len(history) - 1, -1, -1):
+                if history[index][key] == last_id:
+                    history = history[index + 1:]
+                    break
+        if field in ("kill_events", "damage_events"):
+            history = [_with_age(event, now) for event in history]
+        data[field] = history
+    return data
+
+
+def _game_player_snapshot(player, pid, events, mode, now):
+    player["ward_hp"] = [
+        player.get("ward_health", {}).get(f"{round(x)}:{round(y)}", WARD_HP)
+        for x, y in player.get("wards", ())
+    ]
+    respawn_at = player.get("deathmatch_respawn_at")
+    player["respawn_ms_remaining"] = (
+        max(0, round((respawn_at - now) * 1000)) if respawn_at is not None else 0
+    )
+    mark = events["scythe_marks"].get(pid)
+    if mark and mark["expires_at"] <= now:
+        events["scythe_marks"].pop(pid, None)
+        mark = None
+    player["scythe_mark_ms_remaining"] = (
+        max(0, round((mark["expires_at"] - now) * 1000)) if mark else 0
+    )
+    pull = player.get("hook_pull")
+    if isinstance(pull, dict):
+        owner_id = str(pull.get("owner_id"))
+        owner = players.get(owner_id)
+        expires = pull.get("expires_at", 0)
+        if (owner and owner.get("hp", 0) > 0 and player["hp"] > 0
+                and lobby.mode_for(owner_id) == mode and expires > now):
+            player["hook_pull"] = {
+                "owner_id": pull.get("owner_id"),
+                "owner_x": owner.get("posX", 0),
+                "owner_y": owner.get("posY", 0),
+                "remaining_ms": max(0, round((expires - now) * 1000)),
+            }
+        else:
+            player.pop("hook_pull", None)
+    shield_expires = player.pop("shield_expires_at", 0.0)
+    player["shield_token"] = player.get("shield_token", 0)
+    player["shield_remaining_ms"] = (
+        max(0, round((shield_expires - now) * 1000)) if player.get("shield_hp", 0) > 0 else 0
+    )
+
+
+def _match_snapshot(mode, events, viewer, session, lobby_state, now, *, spectator, compact):
+    """player_lock 안에서 상태를 고정하고 JSON 인코딩과 소켓 전송은 잠금 밖에서 합니다."""
+    visible_ids = lobby.visible_player_ids(viewer)
+    match_ids = lobby.match_player_ids[mode]
+    winners = list(completed_match_winner_ids.get(mode, ()))
+    scores = (
+        dict(events["kill_scores"]) if spectator
+        else {pid: events["kill_scores"].get(pid, 0) for pid in match_ids}
+    )
+    elapsed = lobby_state.get("elapsed_ms", 0)
+    shared = _pending_events(events, viewer, visible_ids, now)
+    shared.update(
+        linked_clones=serialize_linked_clones(events["linked_clones"], now),
+        active_mines=serialize_mines(events, now),
+        winner_id=winners[0] if len(winners) == 1 else None,
+        winner_ids=winners,
+        match_draw=mode == GAME_MODE_FLAGDOWN and mode in completed_match_winner_ids and not winners,
+        kill_scores=scores,
+        match_elapsed_ms=elapsed,
+        zone_elapsed_ms=elapsed,
+        weather=lobby_state.get("weather"),
+        flagdown_progress=dict(events["flagdown_progress"]),
+        flagdown_remaining_ms=max(0, FLAGDOWN_DURATION_MS - elapsed),
+    )
+    if spectator:
+        shared["mine_blast_events"] = list(events["mine_blast_events"])
+    else:
+        sent = events["sent_event_ids"][viewer] if compact else None
+        shared.update(_game_events(events, now, sent))
+    series = events.get("flagdown_series") if mode == GAME_MODE_FLAGDOWN else None
+    if series is not None:
+        count = len(set(match_ids) & visible_ids & players.keys())
+        shared.update(_round_snapshot(series, now, count, spectator))
+    elif not spectator:
+        shared.update(
+            flagdown_round_number=1, flagdown_phase="active",
+            flagdown_round_elapsed_ms=0, flagdown_round_duration_ms=FLAGDOWN_DURATION_MS,
+        )
+
+    snapshot = {}
+    for pid in visible_ids:
+        if pid not in players:
+            continue
+        # 좌표 튜플과 발급된 보상은 변경하지 않으므로 가변 컨테이너만 복사합니다.
+        player = players[pid].copy()
+        for field in (
+            "wards", "ward_health", "recent_spawn_points", "flagdown_awarded_skills",
+            "status_effects", "hook_pull",
+        ):
+            value = player.get(field)
+            if value is not None:
+                player[field] = value.copy()
+        player.pop("bullets", None)
+        if not spectator:
+            player.pop("rune_alerts", None)
+            _game_player_snapshot(player, pid, events, mode, now)
+        player["flagdown_skill_rewards"] = (
+            list(player.get("flagdown_skill_rewards", ())) if pid == viewer and not spectator else []
+        )
+        player["mine_ack_id"] = player.get("mine_ack_id", 0) if pid == viewer else 0
+        player["melee_attack_ms_remaining"] = max(
+            0, round((player.get("melee_attack_until", 0.0) - now) * 1000)
+        )
+        player["walk_animation_elapsed_ms"] = (
+            max(0, round((now - player.get("walk_animation_started_at", now)) * 1000))
+            if player.get("is_moving") else 0
+        )
+        player["hidden"] = player["hp"] <= 0
+        player["stun_ms_remaining"] = (
+            0 if player["hidden"] else max(0, round((player.get("stunned_until", 0.0) - now) * 1000))
+        )
+        player["kill_count"] = scores.get(pid, 0)
+        player["team_id"] = lobby.team_for(pid)
+        player["team_spawn_index"] = lobby.team_spawn_index(pid)
+        if series is not None:
+            player["flagdown_round_used_skills"] = sorted(series["used_skills"].get(pid, ()))
+            selection = flagdown_skill_selection_snapshot(series, pid)
+            player["flagdown_skill_selection"] = selection
+            player["flagdown_banned_skills"] = selection["excluded_skills"]
+            player["skill_loadout"] = selection["loadout"]
+        snapshot[pid] = player
+
+    mark_hawk_eye_target(snapshot, viewer, match_terrain(mode), now)
+    control = events["control"]
+    if spectator and viewer in snapshot:
+        update_reverse_shots(mode, now)
+        control.prune(players, now)
+    events["reverse"].write_snapshot(snapshot, viewer, now)
+    if viewer in snapshot:
+        snapshot[viewer]["control"] = admin_access.snapshot(
+            control, session, viewer, now, mode, lobby, players
+        )
+    if compact:
+        return {"type": "match_snapshot", "shared": shared, "players": snapshot}
+    # 기존 클라이언트는 각 플레이어 항목에서 공통 필드를 읽습니다.
+    for player in snapshot.values():
+        player.update(shared)
+    return snapshot
+
+
+def _finish_result_delivery(mode, player_id):
+    with player_lock:
+        pending_ids = result_pending_player_ids.get(mode, set())
+        pending_ids.discard(player_id)
+        if not pending_ids:
+            lobby.finish_match(mode)
+            completed_match_winner_ids.pop(mode, None)
+            result_pending_player_ids.pop(mode, None)
+            reset_match_events(mode)
+
+
 def handle_client(conn, player_id):
     session = Session()
     try:
@@ -773,24 +1026,7 @@ def handle_client(conn, player_id):
         conn.close()
         update_player_count(-1)
         return
-    with player_lock:
-        # 접속 전에 발생한 총알은 새 플레이어에게 전달하지 않습니다.
-        last_sent_bullet_event_ids = {
-            mode: events["next_bullet_event_id"] - 1
-            for mode, events in match_events.items()
-        }
-        last_sent_skill_event_ids = {
-            mode: events["next_spectator_skill_event_id"] - 1
-            for mode, events in match_events.items()
-        }
-        last_sent_weapon_effect_event_ids = {
-            mode: events["next_weapon_effect_event_id"] - 1
-            for mode, events in match_events.items()
-        }
-
-
-    # 플레이어 초기값 세팅
-    players[player_id] = {
+    initial_player = {
         "posX": 0,
         "posY": 0,
         "angle": 0.0,
@@ -845,6 +1081,8 @@ def handle_client(conn, player_id):
         "active_grab_hook_id": None,
         "hook_pull": None,
     }
+    with player_lock:
+        players[player_id] = initial_player
 
     try:
         while True:
@@ -981,215 +1219,24 @@ def handle_client(conn, player_id):
                                             flagdown_series,
                                             time.monotonic(),
                                         )
-                        visible_ids = lobby.visible_player_ids(player_id)
-                        snapshot = copy.deepcopy({
-                            visible_id: players[visible_id]
-                            for visible_id in visible_ids
-                            if visible_id in players
-                        })
-                        mark_hawk_eye_target(
-                            snapshot,
-                            player_id,
-                            match_terrain(mode),
-                            snapshot_now,
-                        )
-                        pending_bullets = [
-                            bullet for bullet in events["bullet_events"]
-                            if bullet["event_id"] > last_sent_bullet_event_ids[mode]
-                        ]
-                        pending_skills = [
-                            event for event in events["spectator_skill_events"]
-                            if event["event_id"] > last_sent_skill_event_ids[mode]
-                        ]
-                        pending_weapon_effects = [
-                            event for event in events["weapon_effect_events"]
-                            if event["event_id"] > last_sent_weapon_effect_event_ids[mode]
-                        ]
-                        if pending_bullets:
-                            last_sent_bullet_event_ids[mode] = pending_bullets[-1]["event_id"]
-                        if pending_skills:
-                            last_sent_skill_event_ids[mode] = pending_skills[-1]["event_id"]
-                        if pending_weapon_effects:
-                            last_sent_weapon_effect_event_ids[mode] = pending_weapon_effects[-1]["event_id"]
-                        lobby_state = lobby.status(player_id, mode)
-                        winner_ids = list(completed_match_winner_ids.get(mode, []))
-                        scores = dict(events["kill_scores"])
-                        for snapshot_player_id, player in snapshot.items():
-                            snapshot_now = time.monotonic()
-                            player["melee_attack_ms_remaining"] = max(
-                                0, round((player.get("melee_attack_until", 0.0) - snapshot_now) * 1000)
-                            )
-                            player["walk_animation_elapsed_ms"] = (
-                                max(0, round((snapshot_now - player.get("walk_animation_started_at", snapshot_now)) * 1000))
-                                if player.get("is_moving") else 0
-                            )
-                            player["bullets"] = [
-                                {
-                                    **bullet,
-                                    "age_ms": max(0, round((time.monotonic() - bullet.get("created_at", time.monotonic())) * 1000)),
-                                }
-                                for bullet in pending_bullets
-                            ]
-                            player["flagdown_skill_rewards"] = []
-                            player["spectator_skill_events"] = [
-                                {
-                                    **event,
-                                    "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
-                                }
-                                for event in pending_skills
-                            ]
-                            player["weapon_effect_events"] = [
-                                {
-                                    **event,
-                                    "age_ms": max(
-                                        0, round((time.monotonic() - event["created_at"]) * 1000)
-                                    ),
-                                }
-                                for event in pending_weapon_effects
-                            ]
-                            player["linked_clones"] = serialize_linked_clones(
-                                events["linked_clones"], time.monotonic()
-                            )
-                            player["winner_id"] = (
-                                winner_ids[0] if len(winner_ids) == 1 else None
-                            )
-                            player["winner_ids"] = winner_ids
-                            player["match_draw"] = (
-                                mode == GAME_MODE_FLAGDOWN
-                                and mode in completed_match_winner_ids
-                                and not winner_ids
-                            )
-                            player["kill_scores"] = scores
-                            player["kill_count"] = scores.get(snapshot_player_id, 0)
-                            player["match_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                            player["flagdown_remaining_ms"] = max(
-                                0,
-                                FLAGDOWN_DURATION_MS - lobby_state.get("elapsed_ms", 0),
-                            )
-                            player["zone_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                            player["team_id"] = lobby.team_for(snapshot_player_id)
-                            player["team_spawn_index"] = lobby.team_spawn_index(snapshot_player_id)
-                            player["flagdown_progress"] = dict(events["flagdown_progress"])
-                            if flagdown_series is not None:
-                                round_elapsed_ms = (
-                                    max(
-                                        0,
-                                        round(
-                                            (snapshot_now - flagdown_series["round_started_at"])
-                                            * 1000
-                                        ),
-                                    )
-                                    if flagdown_series["phase"] == "active"
-                                    else 0
-                                )
-                                player["flagdown_round_number"] = flagdown_series[
-                                    "round_number"
-                                ]
-                                player["flagdown_phase"] = flagdown_series["phase"]
-                                player["flagdown_pick_reveal_remaining_ms"] = (
-                                    flagdown_pick_reveal_remaining_ms(
-                                        flagdown_series,
-                                        snapshot_now,
-                                    )
-                                )
-                                player["flagdown_remaining_ms"] = max(
-                                    0,
-                                    flagdown_series["round_duration_ms"]
-                                    - round_elapsed_ms,
-                                )
-                                player["flagdown_round_wins"] = dict(
-                                    flagdown_series["round_wins"]
-                                )
-                                player["flagdown_round_result"] = dict(
-                                    flagdown_series.get("round_result", {})
-                                )
-                                player["flagdown_round_used_skills"] = sorted(
-                                    flagdown_series["used_skills"].get(
-                                        snapshot_player_id, set()
-                                    )
-                                )
-                                player["flagdown_banned_skills"] = sorted(
-                                    flagdown_series["banned_skills"].get(
-                                        snapshot_player_id, set()
-                                    )
-                                )
-                                player["skill_loadout"] = dict(
-                                    flagdown_series["skill_loadouts"].get(
-                                        snapshot_player_id, {}
-                                    )
-                                )
-                                # 슬롯 선택, 선택 스킬, 제외 스킬을 한 묶음으로 응답합니다.
-                                player["flagdown_skill_selection"] = (
-                                    flagdown_skill_selection_snapshot(
-                                        flagdown_series,
-                                        snapshot_player_id,
-                                    )
-                                )
-                                player["flagdown_skill_loadouts"] = {
-                                    str(loadout_player_id): dict(loadout)
-                                    for loadout_player_id, loadout in flagdown_series[
-                                        "skill_loadouts"
-                                    ].items()
-                                }
-                                player["flagdown_pick_ready_count"] = len(
-                                    flagdown_series["pick_ready_players"]
-                                )
-                                player["flagdown_pick_player_count"] = len(active_ids)
-                                player["flagdown_result_ready_count"] = len(
-                                    flagdown_series["result_ready_players"]
-                                )
-                            player["active_mines"] = serialize_mines(
-                                events, time.monotonic()
-                            )
-                            player["mine_blast_events"] = list(
-                                events["mine_blast_events"]
-                            )
-                            player["mine_ack_id"] = (
-                                player.get("mine_ack_id", 0)
-                                if snapshot_player_id == player_id
-                                else 0
-                            )
-                            player["stun_ms_remaining"] = (
-                                max(
-                                    0,
-                                    round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000),
-                                )
-                                if player.get("hp", 0) > 0
-                                else 0
-                            )
-                            player["hidden"] = player.get("hp", 0) <= 0
-                            player["weather"] = lobby_state.get("weather")
-                    if mode is not None and player_id in snapshot:
-                        tick = time.monotonic()
-                        update_reverse_shots(mode, tick)
-                        events["reverse"].write_snapshot(snapshot, player_id, tick)
-                        control = events["control"]
-                        control.prune(players, time.monotonic())
-                        snapshot[player_id]["control"] = admin_access.snapshot(
-                            control, session, player_id, tick, mode, lobby, players
+                        snapshot = _match_snapshot(
+                            mode, events, player_id, session, lobby.match_status(mode),
+                            time.monotonic(), spectator=True,
+                            compact=client_data.get("shared_snapshot") is True,
                         )
                     completed = mode in completed_match_winner_ids
                 conn.sendall(protocol.dumps(snapshot))
                 if completed:
-                    with player_lock:
-                        pending_ids = result_pending_player_ids.get(mode, set())
-                        pending_ids.discard(player_id)
-                        if not pending_ids:
-                            lobby.finish_match(mode)
-                            completed_match_winner_ids.pop(mode, None)
-                            result_pending_player_ids.pop(mode, None)
-                            reset_match_events(mode)
+                    _finish_result_delivery(mode, player_id)
                 continue
 
             if client_data.get("type") == "lobby_join":
                 with player_lock:
                     cancelled_mode = cancelled_match_notices.pop(player_id, None)
-                    if cancelled_mode is not None:
-                        conn.sendall(protocol.dumps({
-                            "type": "match_cancelled",
-                            "mode": cancelled_mode,
-                        }))
-                        continue
+                if cancelled_mode is not None:
+                    conn.sendall(protocol.dumps({"type": "match_cancelled", "mode": cancelled_mode}))
+                    continue
+                with player_lock:
                     requested_mode = client_data.get("mode")
                     if client_data.get("debug_enabled", False):
                         requested_mode = GAME_MODE_DEBUG
@@ -1204,20 +1251,13 @@ def handle_client(conn, player_id):
                         player_name=requested_name,
                     )
                     if accepted:
-                        last_sent_bullet_event_ids[requested_mode] = (
-                            match_events[requested_mode]["next_bullet_event_id"] - 1
-                        )
-                        last_sent_skill_event_ids[requested_mode] = (
-                            match_events[requested_mode]["next_spectator_skill_event_id"] - 1
-                        )
-                        last_sent_weapon_effect_event_ids[requested_mode] = (
-                            match_events[requested_mode]["next_weapon_effect_event_id"] - 1
-                        )
+                        _start_event_streams(match_events[requested_mode], player_id)
                         player = players[player_id]
                         player["name"] = (
                             requested_name or f"유저_{player_id}"
                         )[:16]
                         if previous_mode is not None and previous_mode != requested_mode:
+                            match_events[previous_mode]["sent_event_ids"].pop(player_id, None)
                             match_events[previous_mode]["control"].leave(player_id)
                             match_events[previous_mode]["reverse"].leave(player_id)
                         if previous_mode != requested_mode:
@@ -1342,6 +1382,7 @@ def handle_client(conn, player_id):
                 with player_lock:
                     mode = lobby.mode_for(player_id)
                     if mode is not None:
+                        match_events[mode]["sent_event_ids"].pop(player_id, None)
                         match_events[mode]["control"].leave(player_id)
                         match_events[mode]["reverse"].leave(player_id)
                     if (
@@ -1417,41 +1458,42 @@ def handle_client(conn, player_id):
                 mode = lobby.mode_for(player_id)
                 if mode is None:
                     cancelled_mode = cancelled_match_notices.pop(player_id, None)
-                    conn.sendall(protocol.dumps(
-                        {"type": "match_cancelled", "mode": cancelled_mode}
-                        if cancelled_mode is not None
-                        else {}
-                    ))
-                    continue
-                events = match_events[mode]
-                if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
-                    if events.get("flagdown_series") is None:
-                        events["flagdown_series"] = new_flagdown_series(
-                            time.monotonic(),
-                            lobby.match_player_ids[mode],
-                        )
-                    flagdown_series = events["flagdown_series"]
                 else:
-                    flagdown_series = None
-                if (
-                    flagdown_series is not None
-                    and flagdown_series.get("phase") != "active"
-                ):
-                    filter_new_skills(client_data, players[player_id])
-                    for request_field in (
-                        "bullets",
-                        "hit_events",
-                        "mine_placement_requests",
-                        "mine_removal_requests",
-                        "supply_spawn_requests",
-                        "supply_collect_ids",
-                        "spectator_skill_events",
-                        "flagdown_used_skills",
-                        "weapon_effect_requests",
-                        "destroyed_treasures",
-                        "destroyed_furniture",
+                    events = match_events[mode]
+                    if mode == GAME_MODE_FLAGDOWN and lobby.started[mode]:
+                        if events.get("flagdown_series") is None:
+                            events["flagdown_series"] = new_flagdown_series(
+                                time.monotonic(),
+                                lobby.match_player_ids[mode],
+                            )
+                        flagdown_series = events["flagdown_series"]
+                    else:
+                        flagdown_series = None
+                    if (
+                        flagdown_series is not None
+                        and flagdown_series.get("phase") != "active"
                     ):
-                        client_data[request_field] = []
+                        filter_new_skills(client_data, players[player_id])
+                        for request_field in (
+                            "bullets",
+                            "hit_events",
+                            "mine_placement_requests",
+                            "mine_removal_requests",
+                            "supply_spawn_requests",
+                            "supply_collect_ids",
+                            "spectator_skill_events",
+                            "flagdown_used_skills",
+                            "weapon_effect_requests",
+                            "destroyed_treasures",
+                            "destroyed_furniture",
+                        ):
+                            client_data[request_field] = []
+            if mode is None:
+                conn.sendall(protocol.dumps(
+                    {"type": "match_cancelled", "mode": cancelled_mode}
+                    if cancelled_mode is not None else {}
+                ))
+                continue
 
             with player_lock:
                 now_monotonic = time.monotonic()
@@ -1586,7 +1628,6 @@ def handle_client(conn, player_id):
                         events["supply_collection_events"].append(collection_event)
                         events["next_supply_collection_id"] += 1
                         events["supply_drops"].pop(drop_id, None)
-                events["supply_collection_events"][:] = events["supply_collection_events"][-64:]
 
             map_width, map_height = mode_map_dimensions(mode)
             for field, event_name in (
@@ -1806,7 +1847,6 @@ def handle_client(conn, player_id):
                         events["next_bush_leaf_event_id"] += 1
                         players[player_id]["last_bush_leaf_token"] = leaf_token
                         players[player_id]["last_bush_leaf_at"] = now_monotonic
-                events["bush_leaf_events"][:] = events["bush_leaf_events"][-64:]
             normalized_wards = []
             raw_wards = client_data.get("wards", [])
             if isinstance(raw_wards, list):
@@ -1988,7 +2028,7 @@ def handle_client(conn, player_id):
                 and players[player_id]["stealth_token"] == stealth_token
             )
 
-            lobby_state = lobby.status(player_id)
+            lobby_state = lobby.match_status(mode)
             if (
                 mode == GAME_MODE_FLAGDOWN
                 and lobby.started[mode]
@@ -2669,7 +2709,7 @@ def handle_client(conn, player_id):
                     events["bullet_events"].append(bullet_event)
                 effect_requests = client_data.get("weapon_effect_requests", [])
                 if (
-                    isinstance(effect_requests, list)
+                    effect_requests and isinstance(effect_requests, list)
                     and players[player_id]["hp"] > 0
                     and time.monotonic() >= players[player_id].get("stunned_until", 0.0)
                 ):
@@ -2691,6 +2731,7 @@ def handle_client(conn, player_id):
                                 continue
                             if (
                                 verified_bullet is None
+                                or now_monotonic - verified_bullet["created_at"] > 5
                                 or verified_bullet.get("weapon_id") != "blackhole_generator"
                                 or not math.isfinite(effect_x)
                                 or not math.isfinite(effect_y)
@@ -2742,11 +2783,8 @@ def handle_client(conn, player_id):
                         })
                         events["weapon_effect_events"].append(effect)
                         events["next_weapon_effect_event_id"] += 1
-                    events["weapon_effect_events"][:] = events[
-                        "weapon_effect_events"
-                    ][-128:]
                 skill_events = client_data.get("spectator_skill_events", [])
-                if isinstance(skill_events, list) and (
+                if skill_events and isinstance(skill_events, list) and (
                     (players[player_id]["hp"] > 0 or suicide_detonated)
                     and time.monotonic() >= players[player_id].get("stunned_until", 0.0)
                     and not (
@@ -2814,9 +2852,6 @@ def handle_client(conn, player_id):
                             skill_event["target_y"] = target_y
                         events["spectator_skill_events"].append(skill_event)
                         events["next_spectator_skill_event_id"] += 1
-                    events["spectator_skill_events"][:] = events[
-                        "spectator_skill_events"
-                    ][-128:]
                 reported_used_skills = client_data.get(
                     "flagdown_used_skills", []
                 )
@@ -2824,6 +2859,7 @@ def handle_client(conn, player_id):
                     mode == GAME_MODE_FLAGDOWN
                     and flagdown_series is not None
                     and flagdown_series.get("phase") == "active"
+                    and reported_used_skills
                     and isinstance(reported_used_skills, list)
                 ):
                     selected_skills = set(
@@ -2842,20 +2878,16 @@ def handle_client(conn, player_id):
                             flagdown_series["used_skills"].setdefault(
                                 player_id, set()
                             ).add(skill_name)
-                events["verified_bullet_events"] = {
-                    event_id: bullet_info
-                    for event_id, bullet_info
-                    in events["verified_bullet_events"].items()
-                    if now_monotonic - bullet_info["created_at"] <= 5
-                }
-                events["client_bullet_tokens"] = {
-                    token_key: bullet_info
-                    for token_key, bullet_info
-                    in events["client_bullet_tokens"].items()
-                    if now_monotonic - bullet_info["created_at"] <= 5
-                }
+                # 명중 판정은 개별 탄의 5초 제한을 검사하므로 정리는 주기적으로만 합니다.
+                if now_monotonic >= events["next_bullet_cleanup"]:
+                    events["next_bullet_cleanup"] = now_monotonic + 0.25
+                    for field in ("verified_bullet_events", "client_bullet_tokens"):
+                        events[field] = {
+                            key: info for key, info in events[field].items()
+                            if now_monotonic - info["created_at"] <= 5
+                        }
 
-            # 4. 현재 접속한 모든 유저들의 데이터를 통째로 패킹해서 응답
+            # 부활과 승패를 처리한 뒤 같은 시각을 기준으로 응답을 만듭니다.
             with player_lock:
                 now_monotonic = time.monotonic()
                 _expire_player_shields(now_monotonic)
@@ -2908,12 +2940,6 @@ def handle_client(conn, player_id):
                                 ) + 1
                                 respawning_player["deathmatch_respawn_at"] = None
 
-                active_ids = lobby.visible_player_ids(player_id)
-                active_players = {
-                    active_id: players[active_id]
-                    for active_id in active_ids
-                    if active_id in players
-                }
                 match_player_ids = lobby.match_player_ids[mode]
                 alive_ids = [
                     active_id for active_id in match_player_ids
@@ -3081,296 +3107,13 @@ def handle_client(conn, player_id):
                     control.clear()
                     events["armed_bombs"].clear()
                     events["reverse"] = ReverseRound()
-                snapshot = copy.deepcopy(active_players)
-                mark_hawk_eye_target(
-                    snapshot,
-                    player_id,
-                    match_terrain(mode),
-                    now_monotonic,
+                snapshot = _match_snapshot(
+                    mode, events, player_id, session, lobby_state, now_monotonic,
+                    spectator=False, compact=client_data.get("shared_snapshot") is True,
                 )
-                events["reverse"].write_snapshot(snapshot, player_id, now_monotonic)
-                if player_id in snapshot:
-                    snapshot[player_id]["control"] = admin_access.snapshot(
-                        control, session, player_id, time.monotonic(), mode, lobby, players
-                    )
-                score_snapshot = {
-                    match_id: events["kill_scores"].get(match_id, 0)
-                    for match_id in match_player_ids
-                }
-            pending_bullets = [
-                bullet for bullet in events["bullet_events"]
-                if bullet["event_id"] > last_sent_bullet_event_ids[mode]
-            ]
-            if pending_bullets:
-                last_sent_bullet_event_ids[mode] = pending_bullets[-1]["event_id"]
-            pending_skill_events = [
-                event for event in events["spectator_skill_events"]
-                if event["event_id"] > last_sent_skill_event_ids[mode]
-            ]
-            pending_weapon_effects = [
-                event for event in events["weapon_effect_events"]
-                if event["event_id"] > last_sent_weapon_effect_event_ids[mode]
-            ]
-            if pending_skill_events:
-                last_sent_skill_event_ids[mode] = pending_skill_events[-1]["event_id"]
-            if pending_weapon_effects:
-                last_sent_weapon_effect_event_ids[mode] = pending_weapon_effects[-1]["event_id"]
-            for snapshot_player_id, player in snapshot.items():
-                snapshot_now = time.monotonic()
-                player["ward_hp"] = [
-                    player.get("ward_health", {}).get(
-                        f"{round(ward_x)}:{round(ward_y)}", WARD_HP
-                    )
-                    for ward_x, ward_y in player.get("wards", [])
-                ]
-                player["melee_attack_ms_remaining"] = max(
-                    0, round((player.get("melee_attack_until", 0.0) - snapshot_now) * 1000)
-                )
-                player["walk_animation_elapsed_ms"] = (
-                    max(0, round((snapshot_now - player.get("walk_animation_started_at", snapshot_now)) * 1000))
-                    if player.get("is_moving") else 0
-                )
-                player["bullets"] = [
-                    {
-                        **bullet,
-                        "age_ms": max(0, round((time.monotonic() - bullet.get("created_at", time.monotonic())) * 1000)),
-                    }
-                    for bullet in pending_bullets
-                ]
-                player["flagdown_skill_rewards"] = (
-                    list(player.get("flagdown_skill_rewards", []))
-                    if snapshot_player_id == player_id
-                    else []
-                )
-                player["spectator_skill_events"] = [
-                    {
-                        **event,
-                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
-                    }
-                    for event in pending_skill_events
-                ]
-                player["weapon_effect_events"] = [
-                    {
-                        **event,
-                        "age_ms": max(
-                            0, round((now_monotonic - event["created_at"]) * 1000)
-                        ),
-                    }
-                    for event in pending_weapon_effects
-                ]
-                player["linked_clones"] = serialize_linked_clones(
-                    events["linked_clones"], now_monotonic
-                )
-                player["active_mines"] = serialize_mines(events, now_monotonic)
-                player["mine_blast_events"] = list(events["mine_blast_events"])
-                player["mine_ack_id"] = (
-                    player.get("mine_ack_id", 0)
-                    if snapshot_player_id == player_id
-                    else 0
-                )
-                player["destroyed_treasures"] = list(events["destroyed_treasures"])
-                player["destroyed_furniture"] = list(events["destroyed_furniture"])
-                player["rune_alerts"] = [
-                    (alert[0], alert[1], max(0, round((alert[2] - now_monotonic) * 1000)))
-                    for alert in events["rune_alerts"]
-                ]
-                player["winner_id"] = winner_ids[0] if winner_ids and len(winner_ids) == 1 else None
-                player["winner_ids"] = list(winner_ids or [])
-                player["match_draw"] = (
-                    mode == GAME_MODE_FLAGDOWN
-                    and mode in completed_match_winner_ids
-                    and not winner_ids
-                )
-                player["kill_scores"] = dict(score_snapshot)
-                player["kill_count"] = score_snapshot.get(snapshot_player_id, 0)
-                player["match_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                flagdown_series = events.get("flagdown_series")
-                if mode == GAME_MODE_FLAGDOWN and flagdown_series is not None:
-                    round_elapsed_ms = (
-                        max(
-                            0,
-                            round(
-                                (now_monotonic - flagdown_series["round_started_at"])
-                                * 1000
-                            ),
-                        )
-                        if flagdown_series["phase"] == "active"
-                        else 0
-                    )
-                    player["flagdown_round_number"] = flagdown_series["round_number"]
-                    player["flagdown_phase"] = flagdown_series["phase"]
-                    player["flagdown_pick_reveal_remaining_ms"] = (
-                        flagdown_pick_reveal_remaining_ms(
-                            flagdown_series,
-                            now_monotonic,
-                        )
-                    )
-                    player["flagdown_round_elapsed_ms"] = round_elapsed_ms
-                    player["flagdown_round_duration_ms"] = flagdown_series[
-                        "round_duration_ms"
-                    ]
-                    player["flagdown_remaining_ms"] = max(
-                        0,
-                        flagdown_series["round_duration_ms"] - round_elapsed_ms,
-                    )
-                    player["flagdown_round_wins"] = dict(
-                        flagdown_series["round_wins"]
-                    )
-                    player["flagdown_round_results"] = list(
-                        flagdown_series["round_results"]
-                    )
-                    player["flagdown_round_result"] = dict(
-                        flagdown_series.get("round_result", {})
-                    )
-                    player["flagdown_round_used_skills"] = sorted(
-                        flagdown_series["used_skills"].get(
-                            snapshot_player_id, set()
-                        )
-                    )
-                    player["flagdown_banned_skills"] = sorted(
-                        flagdown_series["banned_skills"].get(
-                            snapshot_player_id, set()
-                        )
-                    )
-                    player["skill_loadout"] = dict(
-                        flagdown_series["skill_loadouts"].get(
-                            snapshot_player_id, {}
-                        )
-                    )
-                    # 게임 상태 스냅샷에도 동일한 선택 상태 구조를 포함합니다.
-                    player["flagdown_skill_selection"] = (
-                        flagdown_skill_selection_snapshot(
-                            flagdown_series,
-                            snapshot_player_id,
-                        )
-                    )
-                    player["flagdown_skill_loadouts"] = {
-                        str(loadout_player_id): dict(loadout)
-                        for loadout_player_id, loadout in flagdown_series[
-                            "skill_loadouts"
-                        ].items()
-                    }
-                    player["flagdown_pick_ready_count"] = len(
-                        flagdown_series["pick_ready_players"]
-                    )
-                    player["flagdown_pick_player_count"] = len(
-                        set(match_player_ids)
-                        & lobby.active_player_ids(mode)
-                        & players.keys()
-                    )
-                else:
-                    player["flagdown_round_number"] = 1
-                    player["flagdown_phase"] = "active"
-                    player["flagdown_round_elapsed_ms"] = 0
-                    player["flagdown_round_duration_ms"] = FLAGDOWN_DURATION_MS
-                    player["flagdown_remaining_ms"] = max(
-                        0,
-                        FLAGDOWN_DURATION_MS - lobby_state.get("elapsed_ms", 0),
-                    )
-                player["team_id"] = lobby.team_for(snapshot_player_id)
-                player["team_spawn_index"] = lobby.team_spawn_index(snapshot_player_id)
-                player["flagdown_progress"] = dict(events["flagdown_progress"])
-                respawn_at = player.get("deathmatch_respawn_at")
-                player["respawn_ms_remaining"] = (
-                    max(0, round((respawn_at - now_monotonic) * 1000))
-                    if respawn_at is not None else 0
-                )
-                player["zone_elapsed_ms"] = lobby_state.get("elapsed_ms", 0)
-                player["kill_events"] = [
-                    {
-                        **event,
-                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
-                    }
-                    for event in events["kill_events"][-12:]
-                ]
-                player["damage_events"] = [
-                    {
-                        **event,
-                        "age_ms": max(0, round((time.monotonic() - event.get("created_at", time.monotonic())) * 1000)),
-                    }
-                    for event in events["damage_events"][-32:]
-                ]
-                scythe_mark = events["scythe_marks"].get(snapshot_player_id)
-                if scythe_mark and scythe_mark["expires_at"] <= now_monotonic:
-                    events["scythe_marks"].pop(snapshot_player_id, None)
-                    scythe_mark = None
-                player["scythe_mark_ms_remaining"] = (
-                    max(0, round((scythe_mark["expires_at"] - now_monotonic) * 1000))
-                    if scythe_mark else 0
-                )
-                player["supply_drops"] = [
-                    {
-                        **drop,
-                        "warning_remaining_ms": max(
-                            0, round((drop["warning_until"] - now_monotonic) * 1000)
-                        ),
-                        "expires_remaining_ms": max(
-                            0, round((drop["expires_at"] - now_monotonic) * 1000)
-                        ),
-                    }
-                    for drop in events["supply_drops"].values()
-                ]
-                player["supply_collection_events"] = list(
-                    events["supply_collection_events"]
-                )
-                player["bush_leaf_events"] = list(events["bush_leaf_events"])
-                player["stun_ms_remaining"] = (
-                    max(
-                        0,
-                        round((player.get("stunned_until", 0.0) - time.monotonic()) * 1000),
-                    )
-                    if player.get("hp", 0) > 0
-                    else 0
-                )
-                active_pull = player.get("hook_pull")
-                if isinstance(active_pull, dict):
-                    owner = players.get(str(active_pull.get("owner_id")))
-                    expires_at = active_pull.get("expires_at", 0)
-                    if (
-                        owner is not None
-                        and owner.get("hp", 0) > 0
-                        and player.get("hp", 0) > 0
-                        and lobby.mode_for(str(active_pull.get("owner_id"))) == mode
-                        and expires_at > now_monotonic
-                    ):
-                        player["hook_pull"] = {
-                            "owner_id": active_pull.get("owner_id"),
-                            "owner_x": owner.get("posX", 0),
-                            "owner_y": owner.get("posY", 0),
-                            "remaining_ms": max(
-                                0, round((expires_at - now_monotonic) * 1000)
-                            ),
-                        }
-                    else:
-                        player.pop("hook_pull", None)
-                player["shield_token"] = player.get("shield_token", 0)
-                player["shield_remaining_ms"] = (
-                    max(
-                        0,
-                        round(
-                            (
-                                player.get("shield_expires_at", 0.0)
-                                - snapshot_now
-                            )
-                            * 1000
-                        ),
-                    )
-                    if player.get("shield_hp", 0) > 0
-                    else 0
-                )
-                player.pop("shield_expires_at", None)
-                player["hidden"] = player.get("hp", 0) <= 0
-                player["weather"] = lobby_state.get("weather")
             conn.sendall(protocol.dumps(snapshot))
             if winner_ids is not None:
-                with player_lock:
-                    pending_ids = result_pending_player_ids.get(mode, set())
-                    pending_ids.discard(player_id)
-                    if not pending_ids:
-                        lobby.finish_match(mode)
-                        completed_match_winner_ids.pop(mode, None)
-                        result_pending_player_ids.pop(mode, None)
-                        reset_match_events(mode)
+                _finish_result_delivery(mode, player_id)
     except Exception as e:
         import traceback
         location = traceback.extract_tb(e.__traceback__)[-1]
@@ -3382,6 +3125,7 @@ def handle_client(conn, player_id):
         with player_lock:
             mode = lobby.mode_for(player_id)
             if mode is not None:
+                match_events[mode]["sent_event_ids"].pop(player_id, None)
                 match_events[mode]["control"].leave(player_id)
                 match_events[mode]["reverse"].leave(player_id)
             if session.admin:

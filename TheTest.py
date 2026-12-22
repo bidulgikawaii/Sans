@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 import pygame
 import time
 from Config import *
@@ -7,7 +9,6 @@ from TileGenerator import *
 from Bullet import *
 import Tool
 import random
-import os
 import NetworkProtocol as protocol
 from AdminPanel import AdminPanel
 from SpawnTiles import fixed_spawn_tiles
@@ -110,7 +111,6 @@ from CombatMechanics import (
 from FlareSupply import (
     select_deathmatch_supply_batch,
     select_flare_supply_reward_types,
-    supply_spawn_requires_leader,
 )
 from FlagdownBases import (
     flagdown_base_bounds,
@@ -144,11 +144,7 @@ ION_CANNON_SOURCE_RATIO = 0.20
 admin_panel = AdminPanel()
 
 
-def _load_network_dict(payload):
-    message = protocol.loads(payload)
-    if not isinstance(message, dict):
-        raise ValueError("서버 응답이 사전 형식이 아닙니다.")
-    return message
+_load_network_dict = protocol.load_game_response
 
 
 def _sync_remote_animation_deadlines(snapshot, now):
@@ -243,7 +239,6 @@ HealingHudFont = get_game_font(16)
 _scaled_surface_cache = {}
 _flipped_surface_cache = {}
 _rotated_surface_cache = {}
-_player_name_surface_cache = {}
 _deathmatch_leaderboard_text_cache = {}
 _mine_render_surface = None
 
@@ -284,15 +279,10 @@ def _rotate_cached(image, angle):
     return rotated
 
 
-def _player_name_surface(name, color):
-    key = (name, color)
-    rendered = _player_name_surface_cache.get(key)
-    if rendered is None:
-        rendered = GuiFont.render(name, True, color)
-        if len(_player_name_surface_cache) >= 256:
-            _player_name_surface_cache.clear()
-        _player_name_surface_cache[key] = rendered
-    return rendered
+@lru_cache(maxsize=256)
+def _hud_text(font, text, color):
+    """같은 글꼴·문구·색상의 HUD 텍스트를 재사용합니다."""
+    return font.render(text, True, color)
 
 
 def _draw_deathmatch_leaderboard(surface, scores, players, local_player_id, font, position):
@@ -487,13 +477,14 @@ def _stun_shake_offset(now, phase=0):
 
 
 def _cached_visibility_polygon(key, center_x, center_y, radius, **options):
-    if len(key) > 2 and key[0] == "weapon" and key[2] == VISION_CIRCLE:
-        snapped_x = round(center_x / 4) * 4
-        snapped_y = round(center_y / 4) * 4
+    if key[0] == "ward":
+        snapped_x, snapped_y = center_x, center_y
+        cache_key = (TileGene.map_revision, key, round(center_x / 8), round(center_y / 8))
     else:
-        snapped_x = round(center_x)
-        snapped_y = round(center_y)
-    cache_key = (key, snapped_x, snapped_y)
+        step = 4 if key[0] == "weapon" and key[2] == VISION_CIRCLE else 1
+        snapped_x = round(center_x / step) * step
+        snapped_y = round(center_y / step) * step
+        cache_key = (TileGene.map_revision, key, snapped_x, snapped_y)
     polygon = visibility_polygon_cache.get(cache_key)
     if polygon is None:
         polygon = TileGene.get_visibility_polygon(
@@ -564,7 +555,7 @@ main_screen = MainScreenRenderer(display, IML.GetTitles(), GuiFont, (ScreenX, Sc
 practice_view = PracticeView(display, GuiFont, ScreenX)
 set_ui_assets(IML.SkillWindow, IML.QuickSlot)
 set_image_loader(IML)  # SkillAndSlot에 이미지 로더 전달
-TileGene = TileGenerator()
+TileGene = TileGenerator(image_loader=IML)
 # [커스텀 가능] 맵 가로/세로 타일 수입니다. 타일 크기와 곱해 전체 월드 크기가 결정됩니다.
 TileGene.generate_map(
     *get_map_tile_dimensions(),
@@ -573,10 +564,8 @@ TileGene.generate_map(
 )
 MiniMapFont = get_game_font(18)
 MiniMapRenderer = MiniMap(TileGene, MINIMAP_SIZE, MINIMAP_MARGIN, MiniMapFont)
-register_weather(GAME_MODE_NORMAL, RainWeather)
-register_weather(GAME_MODE_DEATHMATCH, RainWeather)
-register_weather(GAME_MODE_FLAGDOWN, RainWeather)
-register_weather(GAME_MODE_DEBUG, RainWeather)
+for weather_mode in (GAME_MODE_NORMAL, GAME_MODE_DEATHMATCH, GAME_MODE_FLAGDOWN, GAME_MODE_DEBUG):
+    register_weather(weather_mode, RainWeather)
 MagneticZoneState = MagneticZone(*get_map_tile_dimensions(), TileGene.tile_size)
 
 # [커스텀 가능] HP 프레임의 화면 표시 크기입니다. 원본 비율을 유지해 한 번만 축소합니다.
@@ -627,33 +616,6 @@ def respawn_training_dummy():
             training_dummy.respawn_at = 0
             training_dummy.stunned_until = 0
             return
-
-# 보내는 데이터 - 멀티플레이 동기화용
-# [커스텀 가능] 서버로 보낼 플레이어 동기화 데이터입니다.
-send_data = {
-    # 플레이어 정보
-    "posX": 0,          # 플레이어 X 좌표
-    "posY": 0,          # 플레이어 Y 좌표
-    "hp": PLAYER_MAX_HP, # 플레이어 체력
-    
-    # 무기 정보
-    "angle": 0.0,       # 무기(총) 각도
-    "weapon_id": main_weapon_id,
-    "magazine_ammo": WEAPONS[main_weapon_id].magazine_size,
-    "reserve_ammo": WEAPONS[main_weapon_id].reserve_ammo,
-    "wards": [],
-    "destroyed_furniture": [],
-    "rune_ping": None,
-    "kill_count": 0,
-    
-    # 발사한 총알 정보 (여러 개 가능)
-    "bullets": [],      # [{"x": x, "y": y, "angle": angle}, ...]
-    "spectator_skill_events": [],
-    "hit_events": [],   # [{"target_id": id, "damage": damage, "hit_part": part}, ...]
-    "mine_placement_requests": [],
-    "mine_removal_requests": [],
-    "bush_leaf_requests": [],
-}
 
 CameraPosX = 0
 CameraPosY = 0
@@ -1402,7 +1364,6 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     local_kill_count = 0
     match_elapsed_ms = 0
     respawn_ms_remaining = 0
-    send_data["kill_count"] = 0
     game_start_banner_until = 0
     game_start_banner_started_at = 0
     game_start_banner_duration_ms = 2000
@@ -1475,31 +1436,6 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     my_player.normal_speed = PLAYER_NORMAL_SPEED
     my_player.sprint_speed = PLAYER_SPRINT_SPEED
     my_player.dash_speed = PLAYER_DASH_SPEED
-    send_data.update({
-        "posX": my_player.X,
-        "posY": my_player.Y,
-        "hp": my_player.MaxHp,
-        "angle": 0.0,
-        "weapon_id": weapon_state.weapon_id,
-        "magazine_ammo": weapon_state.magazine_ammo,
-        "reserve_ammo": weapon_state.reserve_ammo,
-        "wards": [],
-        "destroyed_treasures": [],
-        "destroyed_furniture": [],
-        "rune_ping": None,
-        "heal_token": 0,
-        "heal_amount": 0,
-        "shield_active": False,
-        "shield_token": 0,
-        "stealth": False,
-        "in_bush": False,
-        "stealth_token": 0,
-        "bullets": [],
-        "hit_events": [],
-        "supply_spawn_requests": [],
-        "supply_collect_ids": [],
-        "bush_leaf_requests": [],
-    })
 
 def MainView():
     global running, ScreenState
@@ -2105,6 +2041,7 @@ def _request_flagdown_series_snapshot(request_fields):
         # 선택 단계 상태와 현재 로드아웃을 포함해 서버 스냅샷을 요청합니다.
         network.client.sendall(protocol.dumps({
             "type": "spectator_snapshot",
+            "shared_snapshot": True,
             **request_fields,
         }))
         # 서버 응답을 딕셔너리로 읽고 참가자별 데이터 구조를 확인합니다.
@@ -5358,25 +5295,7 @@ def spectator_frame():
         )
         return
 
-    spectator_payload = dict(send_data)
-    spectator_payload.update({
-        "type": "spectator_snapshot",
-        "posX": my_player.X,
-        "posY": my_player.Y,
-        "hp": my_player.Hp,
-        "angle": Weapon_Angle,
-        "weapon_id": weapon_state.weapon_id,
-        "bullets": [],
-        "hit_events": [],
-        "mine_placement_requests": [],
-        "destroyed_treasures": [],
-        "destroyed_furniture": [],
-        "supply_spawn_requests": [],
-        "supply_collect_ids": [],
-        "bush_leaf_requests": [],
-        "rune_ping": None,
-        "spectator_skill_events": [],
-    })
+    spectator_payload = {"type": "spectator_snapshot", "shared_snapshot": True}
     try:
         admin_panel.exchange(network.client)
         network.client.sendall(protocol.dumps(spectator_payload))
@@ -5403,7 +5322,7 @@ def spectator_frame():
         server_players = server_response
         _sync_remote_animation_deadlines(server_players, pygame.time.get_ticks())
         spectator_mode.reconcile(server_players, network.player_id)
-        spectator_mode.update_snapshot(server_players)
+        spectator_mode.update_snapshot(server_players, network.player_id)
         pending_spectator_skill_events.clear()
 
         own_snapshot = server_players.get(network.player_id, {})
@@ -5458,6 +5377,37 @@ def _practice_reverse_frame(now, request, dummy_position):
     practice_reverse.advance(tick, TileGene, actors, actors, lambda a, b: False)
     practice_reverse.write_snapshot(actors, owner, tick)
     return actors[owner]
+
+
+def _bullet_packet(bullet):
+    data = {
+        "x": bullet.x,
+        "y": bullet.y,
+        "angle": bullet.angle,
+        "weapon_id": bullet.weapon_id,
+        "damage": bullet.damage,
+        "stun_ms": bullet.stun_ms,
+        "speed": STUN_BULLET_SPEED if bullet.stun_ms else weapon_state.config.bullet_speed,
+        "hold_ms": bullet.launch_hold_ms,
+        "client_bullet_token": getattr(bullet, "client_bullet_token", None),
+    }
+    if (bullet.aim_correction_duration_ms > 0
+            and bullet.aim_correction_target_x is not None
+            and bullet.aim_correction_target_y is not None):
+        data["aim_correction"] = {
+            "target_x": bullet.aim_correction_target_x,
+            "target_y": bullet.aim_correction_target_y,
+            "duration_ms": bullet.aim_correction_duration_ms,
+        }
+    if bullet.weapon_id == "Revolver_golden" and hasattr(bullet, "aim_target_id"):
+        data["golden_aim"] = {
+            "target_id": bullet.aim_target_id,
+            "target_x": bullet.aim_target_x,
+            "target_y": bullet.aim_target_y,
+            "start_delay_ms": bullet.aim_lock_start_delay_ms,
+            "duration_ms": bullet.aim_lock_duration_ms,
+        }
+    return data
 
 
 def GameFrame(practice_mode: bool = False):
@@ -5727,15 +5677,15 @@ def GameFrame(practice_mode: bool = False):
             (current_tile[0] + offset_x, current_tile[1] + offset_y)
             for offset_x, offset_y in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
             if abs(offset_x) + abs(offset_y) <= RUNE_TRIGGER_TILE_RANGE
-            and TileGene.get_tile_at(current_tile[0] + offset_x, current_tile[1] + offset_y)
-            and TileGene.get_tile_at(current_tile[0] + offset_x, current_tile[1] + offset_y).tile_type == 5
+            and (tile := TileGene.get_tile_at(current_tile[0] + offset_x, current_tile[1] + offset_y))
+            and tile.tile_type == 5
         ),
         None,
     )
-    send_data["rune_ping"] = None
+    rune_ping = None
     if rune_tile is not None:
         if active_rune_tile != rune_tile:
-            send_data["rune_ping"] = (
+            rune_ping = (
                 (rune_tile[0] + 0.5) * TileGene.tile_size,
                 (rune_tile[1] + 0.5) * TileGene.tile_size,
             )
@@ -5796,10 +5746,10 @@ def GameFrame(practice_mode: bool = False):
     supply_drops = remaining_supply_drops
 
     pending_bombs = []
-    send_data["bomb_launches"] = []
+    bomb_launches = []
     for bomb in active_bombs:
-        if bomb.pop("just_armed", False):
-            send_data["bomb_launches"].append({"id": bomb["bomb_id"], "skill": bomb["skill_source"]})
+        if bomb.pop("just_armed", False) and not is_practice_mode:
+            bomb_launches.append({"id": bomb["bomb_id"], "skill": bomb["skill_source"]})
         if now < bomb["explode_at"]:
             pending_bombs.append(bomb)
             continue
@@ -5923,41 +5873,16 @@ def GameFrame(practice_mode: bool = False):
             _damage_plasma_beam(beam, frame_server_players, now)
             beam["next_damage_at"] = now + PLASMA_DAMAGE_INTERVAL_MS
 
-    # ★ [정리] 서버 데이터 동기화 - 필요한 움직임 데이터만 전송
-    send_data["posX"] = my_player.X
-    send_data["move_input"] = move_input
-    send_data["reverse_shot"] = pending_reverse_shot
-    send_data["reverse_dummy"] = (
+    reverse_dummy = (
         (training_dummy.X, training_dummy.Y)
         if (is_practice_mode or debug_mode) and training_dummy is not None and training_dummy.Hp > 0
         else None
     )
+    reverse_shot = pending_reverse_shot
     pending_reverse_shot = None
     reverse_view = {}
     if is_practice_mode:
-        reverse_view = _practice_reverse_frame(now, send_data["reverse_shot"], send_data["reverse_dummy"])
-    send_data["sprint"] = my_player.sprinting
-    send_data["dash"] = my_player.is_dashing
-    send_data["teleport"] = any(
-        event.get("skill") == "텔포" for event in pending_spectator_skill_events
-    )
-    send_data["posY"] = my_player.Y
-    send_data["hp"] = my_player.Hp
-    send_data["kill_count"] = local_kill_count
-    send_data["angle"] = Weapon_Angle
-    send_data["weapon_id"] = weapon_state.weapon_id
-    send_data["melee_attack_weapon_id"] = (
-        melee_attack_weapon_id
-        if now < knife_attack_until and melee_attack_weapon_id in MELEE_WEAPON_IDS
-        else None
-    )
-    send_data["melee_attack_remaining_ms"] = max(
-        0, min(MELEE_ATTACK_DURATION_MS, knife_attack_until - now)
-    )
-    send_data["is_moving"] = bool(my_player.is_moving)
-    send_data["facing_left"] = bool(my_player.facing_left)
-    send_data["magazine_ammo"] = weapon_state.magazine_ammo
-    send_data["reserve_ammo"] = weapon_state.reserve_ammo
+        reverse_view = _practice_reverse_frame(now, reverse_shot, reverse_dummy)
     player_world_x, player_world_y = get_player_world_center(
         my_player.X,
         my_player.Y,
@@ -5982,111 +5907,83 @@ def GameFrame(practice_mode: bool = False):
     else:
         bush_entered_at = 0
         next_bush_leaf_at = 0
-    send_data["stealth"] = now < stealth_until
-    send_data["hawk_vision_remaining_ms"] = max(
-        0,
-        min(VISION_DURATION_MS, vision_skill_until - now),
-    )
-    send_data["in_bush"] = in_bush
-    send_data["stealth_token"] = stealth_token
-    send_data["wards"] = list(wards)
-    send_data["destroyed_treasures"] = list(pending_treasure_destroys)
-    send_data["destroyed_furniture"] = list(pending_furniture_destroys)
-    send_data["heal_token"] = heal_token
-    send_data["heal_amount"] = pending_heal_amount
-    send_data["shield_token"] = shield_token
-    send_data["shield_active"] = shield_hp > 0
-    send_data["hit_events"] = list(pending_hit_events) if my_player.Hp > 0 else []
-    send_data["hook_launch_requests"] = list(pending_hook_launch_requests)
-    send_data["hook_hit_requests"] = list(pending_hook_hit_requests)
-    send_data["hook_release_requests"] = list(pending_hook_release_requests)
-    send_data["mine_placement_requests"] = list(pending_mine_placements)
-    send_data["mine_removal_requests"] = list(pending_mine_removal_requests)
-    send_data["ward_damage_requests"] = list(pending_ward_damage_requests)
-    send_data["owned_skills"] = [
-        skill_name for skill_name in FLAGDOWN_SKILL_NAMES
-        if skill_name in owned_skills
-    ]
-    # 현재 로컬 Q/E/T 선택을 저장해 구형 서버 필드와 새 묶음 필드에 함께 보냅니다.
-    local_flagdown_loadout = {
-        slot.key_name: slot.assigned_skill
-        for slot in quick_slots
-        if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
-    }
-    send_data["skill_loadout"] = local_flagdown_loadout
-    # 선택 스킬·제외 목록·초기화 요청을 하나의 구조로 서버에 전달합니다.
-    send_data["flagdown_skill_selection"] = (
-        _build_flagdown_skill_selection_payload(
-            local_flagdown_loadout,
-            reset_skill_values=(
-                flagdown_phase == "pick" and not local_flagdown_loadout
+    local_sound_center = (player_world_x, player_world_y)
+    if not is_practice_mode:
+        send_data = {
+            "shared_snapshot": True,
+            "posX": my_player.X,
+            "posY": my_player.Y,
+            "move_input": move_input,
+            "sprint": my_player.sprinting,
+            "dash": my_player.is_dashing,
+            "teleport": any(event.get("skill") == "텔포" for event in pending_spectator_skill_events),
+            "reverse_shot": reverse_shot,
+            "reverse_dummy": reverse_dummy,
+            "rune_ping": rune_ping,
+            "hp": my_player.Hp,
+            "kill_count": local_kill_count,
+            "angle": Weapon_Angle,
+            "weapon_id": weapon_state.weapon_id,
+            "melee_attack_weapon_id": (
+                melee_attack_weapon_id
+                if now < knife_attack_until and melee_attack_weapon_id in MELEE_WEAPON_IDS
+                else None
             ),
-        )
-    )
-    send_data["flagdown_skill_reward_ack"] = last_processed_flagdown_reward_id
-    send_data["supply_spawn_requests"] = list(pending_supply_spawn_requests)
-    send_data["supply_collect_ids"] = list(pending_supply_collect_ids)
-    send_data["bush_leaf_requests"] = list(pending_bush_leaf_requests)
-    send_data["spectator_skill_events"] = list(pending_spectator_skill_events)
-    send_data["flagdown_used_skills"] = list(pending_flagdown_used_skills)
-    send_data["weapon_effect_requests"] = list(pending_weapon_effect_requests)
-    
-    # ★ [정리] 총알 정보 - 이번 프레임에서 새로 발사된 총알만 전송
-    send_data["bullets"] = [
-        {
-            "x": bullet.x,
-            "y": bullet.y,
-            "angle": bullet.angle,
-            "weapon_id": bullet.weapon_id,
-            "damage": bullet.damage,
-            "stun_ms": bullet.stun_ms,
-            "speed": STUN_BULLET_SPEED if bullet.stun_ms else weapon_state.config.bullet_speed,
-            "hold_ms": bullet.launch_hold_ms,
-            **(
-                {
-                    "aim_correction": {
-                        "target_x": bullet.aim_correction_target_x,
-                        "target_y": bullet.aim_correction_target_y,
-                        "duration_ms": bullet.aim_correction_duration_ms,
-                    }
-                }
-                if bullet.aim_correction_duration_ms > 0
-                and bullet.aim_correction_target_x is not None
-                and bullet.aim_correction_target_y is not None
-                else {}
-            ),
-            "client_bullet_token": getattr(
-                bullet, "client_bullet_token", None
-            ),
-            **(
-                {
-                    "golden_aim": {
-                        "target_id": bullet.aim_target_id,
-                        "target_x": bullet.aim_target_x,
-                        "target_y": bullet.aim_target_y,
-                        "start_delay_ms": bullet.aim_lock_start_delay_ms,
-                        "duration_ms": bullet.aim_lock_duration_ms,
-                    }
-                }
-                if bullet.weapon_id == "Revolver_golden"
-                and hasattr(bullet, "aim_target_id")
-                else {}
-            ),
+            "melee_attack_remaining_ms": max(0, min(MELEE_ATTACK_DURATION_MS, knife_attack_until - now)),
+            "is_moving": bool(my_player.is_moving),
+            "facing_left": bool(my_player.facing_left),
+            "magazine_ammo": weapon_state.magazine_ammo,
+            "reserve_ammo": weapon_state.reserve_ammo,
+            "stealth": now < stealth_until,
+            "hawk_vision_remaining_ms": max(0, min(VISION_DURATION_MS, vision_skill_until - now)),
+            "in_bush": in_bush,
+            "stealth_token": stealth_token,
+            "wards": wards,
+            "heal_token": heal_token,
+            "heal_amount": pending_heal_amount,
+            "shield_token": shield_token,
+            "shield_active": shield_hp > 0,
         }
-        for bullet in bullets
-        if hasattr(bullet, 'just_fired') and bullet.just_fired
-    ]
-    # 이미 전송된 총알 마크 해제
-    for bullet in bullets:
-        if hasattr(bullet, 'just_fired'):
-            bullet.just_fired = False
+        if flagdown:
+            send_data["owned_skills"] = [name for name in FLAGDOWN_SKILL_NAMES if name in owned_skills]
+            local_flagdown_loadout = {
+                slot.key_name: slot.assigned_skill for slot in quick_slots
+                if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
+            }
+            send_data["skill_loadout"] = local_flagdown_loadout
+            send_data["flagdown_skill_selection"] = _build_flagdown_skill_selection_payload(
+                local_flagdown_loadout,
+                reset_skill_values=flagdown_phase == "pick" and not local_flagdown_loadout,
+            )
+            send_data["flagdown_skill_reward_ack"] = last_processed_flagdown_reward_id
 
-    local_sound_center = get_player_world_center(
-        my_player.X,
-        my_player.Y,
-        IML.Player.get_width(),
-        IML.Player.get_height(),
-    )
+        # 서버는 생략된 이벤트 목록을 빈 목록으로 처리합니다. 와드 등 지속 상태는 매번 보냅니다.
+        for field, requests in (
+            ("bomb_launches", bomb_launches),
+            ("destroyed_treasures", pending_treasure_destroys),
+            ("destroyed_furniture", pending_furniture_destroys),
+            ("hit_events", pending_hit_events if my_player.Hp > 0 else ()),
+            ("hook_launch_requests", pending_hook_launch_requests),
+            ("hook_hit_requests", pending_hook_hit_requests),
+            ("hook_release_requests", pending_hook_release_requests),
+            ("mine_placement_requests", pending_mine_placements),
+            ("mine_removal_requests", pending_mine_removal_requests),
+            ("ward_damage_requests", pending_ward_damage_requests),
+            ("supply_spawn_requests", pending_supply_spawn_requests),
+            ("supply_collect_ids", pending_supply_collect_ids),
+            ("bush_leaf_requests", pending_bush_leaf_requests),
+            ("spectator_skill_events", pending_spectator_skill_events),
+            ("flagdown_used_skills", pending_flagdown_used_skills),
+            ("weapon_effect_requests", pending_weapon_effect_requests),
+        ):
+            if requests:
+                send_data[field] = list(requests) if isinstance(requests, set) else requests
+
+    for bullet in bullets:
+        if getattr(bullet, "just_fired", False):
+            if not is_practice_mode:
+                send_data.setdefault("bullets", []).append(_bullet_packet(bullet))
+            bullet.just_fired = False
     try:
         server_raw = None
         own_snapshot = None
@@ -6124,7 +6021,7 @@ def GameFrame(practice_mode: bool = False):
             pending_hook_launch_requests.clear()
             pending_hook_hit_requests.clear()
             pending_hook_release_requests.clear()
-            spectator_mode.update_snapshot(server_players)
+            spectator_mode.update_snapshot(server_players, network.player_id)
             pending_bush_leaf_requests.clear()
             own_snapshot = server_players.get(network.player_id)
             admin_panel.sync(own_snapshot, pygame.time.get_ticks())
@@ -6822,14 +6719,6 @@ def GameFrame(practice_mode: bool = False):
             ):
                 ScreenState = "FlagdownRoundResult"
                 return
-            # ★ [정리] 서버에서 받은 플레이어 데이터 구조:
-            # server_players[id] = {
-            #     "posX": x,          # 상대 플레이어 위치
-            #     "posY": y,
-            #     "angle": angle,     # 상대 플레이어 무기 각도
-            #     "hp": hp,           # 상대 플레이어 체력
-            #     "bullets": [...]    # 상대가 발사한 총알들
-            # }
     except (
         OSError,
         EOFError,
@@ -6967,52 +6856,31 @@ def GameFrame(practice_mode: bool = False):
         or weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS
     )
     visibility_cache = {}
+    inside_friendly_base = (
+        friendly_base_rect is not None
+        and friendly_base_rect.collidepoint(player_world_x, player_world_y)
+    )
 
     def is_visible(point_x, point_y, fov_bonus=0):
-        """다른 플레이어가 현재 시야 안에 있는지 확인합니다."""
-        if skip_weapon_shadows:
+        if skip_weapon_shadows or inside_friendly_base:
             return True
         point = (point_x, point_y, fov_bonus)
         if point not in visibility_cache:
-            visible_from_player = TileGene.is_point_visible_from(
-                player_world_x,
-                player_world_y,
-                point_x,
-                point_y,
-                current_vision_radius,
-                vision_shape=current_vision_shape,
-                direction_angle=vision_angle,
-                fov_angle=current_vision.vision_fov + fov_bonus,
-                vision_width=current_vision_width,
-            )
-            visible_from_base_vision = TileGene.is_point_visible_from(
-                player_world_x,
-                player_world_y,
-                point_x,
-                point_y,
-                PLAYER_BASE_VISION_RADIUS,
-                vision_shape=VISION_CIRCLE,
-            )
-            visible_from_ward = any(
-                TileGene.is_point_visible_from(
-                    ward_x,
-                    ward_y,
-                    point_x,
-                    point_y,
-                    WARD_VISION_RADIUS,
-                    vision_shape=VISION_CIRCLE,
-                )
-                for ward_x, ward_y in wards
-            )
-            visible_from_flagdown_base = (
-                friendly_base_rect is not None
-                and friendly_base_rect.collidepoint(player_world_x, player_world_y)
-            )
             visibility_cache[point] = (
-                visible_from_player
-                or visible_from_base_vision
-                or visible_from_ward
-                or visible_from_flagdown_base
+                TileGene.is_point_visible_from(
+                    player_world_x, player_world_y, point_x, point_y,
+                    current_vision_radius, vision_shape=current_vision_shape,
+                    direction_angle=vision_angle,
+                    fov_angle=current_vision.vision_fov + fov_bonus,
+                    vision_width=current_vision_width,
+                )
+                or TileGene.is_point_visible_from(
+                    player_world_x, player_world_y, point_x, point_y, PLAYER_BASE_VISION_RADIUS
+                )
+                or any(
+                    TileGene.is_point_visible_from(ward_x, ward_y, point_x, point_y, WARD_VISION_RADIUS)
+                    for ward_x, ward_y in wards
+                )
             )
         return visibility_cache[point]
 
@@ -7566,17 +7434,14 @@ def GameFrame(practice_mode: bool = False):
         respawn_training_dummy()
 
     heard_remote_shooters = set()
-    # 서버 스냅샷에는 같은 발사 이벤트가 모든 플레이어 항목에 포함될 수
-    # 있으므로 event_id 기준으로 한 번만 생성합니다.
-    for p_info in frame_server_players.values():
-        if local_player_dead:
-            processed_bullet_events.update(
-                bullet_info.get("event_id")
-                for bullet_info in p_info.get("bullets", [])
-                if bullet_info.get("event_id") is not None
-            )
-            continue
-        for bullet_info in p_info.get("bullets", []):
+    # 모든 참가자의 발사 이벤트가 한 목록에 들어 있으므로 한 번만 순회합니다.
+    incoming_bullets = frame_server_players.get(network.player_id, {}).get("bullets", ())
+    if local_player_dead:
+        processed_bullet_events.update(
+            event["event_id"] for event in incoming_bullets if event.get("event_id") is not None
+        )
+    else:
+        for bullet_info in incoming_bullets:
             event_id = bullet_info.get("event_id")
             if event_id in processed_bullet_events:
                 continue
@@ -8017,7 +7882,7 @@ def GameFrame(practice_mode: bool = False):
             walk_elapsed_ms = max(0, int(p_info.get("walk_animation_elapsed_ms", 0)))
             walk_frame = remote_walk_frames[(walk_elapsed_ms // 120) % len(remote_walk_frames)]
             other_image = (
-                pygame.transform.flip(walk_frame, True, False)
+                _flip_cached(walk_frame, True, False)
                 if p_info.get("facing_left")
                 else walk_frame
             )
@@ -8114,8 +7979,8 @@ def GameFrame(practice_mode: bool = False):
                 other_gun_rect.center = (other_center_x, other_center_y)
                 display.blit(other_rotated_gun, other_gun_rect)
         if hud_visible and display.get_rect().contains(other_player_bounds):
-            other_name = _player_name_surface(
-                str(p_info.get("name", f"P{p_id}")),
+            other_name = _hud_text(
+                GuiFont, str(p_info.get("name", f"P{p_id}")),
                 team_color or (255, 230, 160),
             )
             other_name_rect = other_name.get_rect(
@@ -8279,7 +8144,9 @@ def GameFrame(practice_mode: bool = False):
             )
 
     base_overlay = base_vision_overlay
-    base_overlay.fill((0, 0, 0, 0))
+    show_highlights = not skip_weapon_shadows or friendly_base_rect is not None or enemy_base_rect is not None
+    if show_highlights:
+        base_overlay.fill((0, 0, 0, 0))
     base_vision_polygon = (
         []
         if skip_weapon_shadows
@@ -8294,9 +8161,8 @@ def GameFrame(practice_mode: bool = False):
     # 화면 전체를 어둡게 한 뒤, 아래에서 무기 시야 폴리곤만 투명하게 뚫습니다.
     dark_overlay = vision_overlay
     # 완전한 검정이 아니라 뒤의 맵이 살짝 보이는 반투명 검정입니다.
-    dark_overlay.fill(
-        (0, 0, 0, 0 if skip_weapon_shadows else VISION_OVERLAY_ALPHA)
-    )
+    if not skip_weapon_shadows:
+        dark_overlay.fill((0, 0, 0, VISION_OVERLAY_ALPHA))
 
     # 맵 바깥은 월드 타일이 없으므로 항상 검게 처리합니다.
     map_screen_left = -CameraPosX * camera_zoom
@@ -8368,22 +8234,13 @@ def GameFrame(practice_mode: bool = False):
         )
 
     for ward_x, ward_y in (() if skip_weapon_shadows else wards):
-        ward_key = (
-            "ward",
-            round(ward_x / 8),
-            round(ward_y / 8),
-            WARD_VISION_RADIUS,
+        ward_polygon = _cached_visibility_polygon(
+            ("ward", WARD_VISION_RADIUS), ward_x, ward_y, WARD_VISION_RADIUS,
+            vision_shape=VISION_CIRCLE,
         )
-        if ward_key not in visibility_polygon_cache:
-            visibility_polygon_cache[ward_key] = TileGene.get_visibility_polygon(
-                ward_x,
-                ward_y,
-                WARD_VISION_RADIUS,
-                vision_shape=VISION_CIRCLE,
-            )
         draw_visibility_geometry(
             dark_overlay,
-            visibility_polygon_cache[ward_key],
+            ward_polygon,
             CameraPosX,
             CameraPosY,
             camera_zoom,
@@ -8432,7 +8289,8 @@ def GameFrame(practice_mode: bool = False):
             enemy_base_screen_rect,
             max(1, round(3 * camera_zoom)),
         )
-    display.blit(base_overlay, (0, 0))
+    if show_highlights:
+        display.blit(base_overlay, (0, 0))
     if hud_visible:
         if hawk_vision_active:
             for eye_center in hawk_eye_markers:
@@ -8609,7 +8467,7 @@ def GameFrame(practice_mode: bool = False):
         center = world_to_screen(*training_dummy.rect.center, CameraPosX, CameraPosY, camera_zoom)
         draw_reverse_effect(display, center, camera_zoom, effect_now, remaining)
     if hud_visible and my_player.Hp > 0:
-        local_name = GuiFont.render(player_name or "플레이어", True, (255, 230, 160))
+        local_name = _hud_text(GuiFont, player_name or "플레이어", (255, 230, 160))
         local_player_screen_rect = pygame.Rect(
             round((my_player.rect.x - CameraPosX) * camera_zoom + local_stun_offset_x),
             round((my_player.rect.y - CameraPosY) * camera_zoom + local_stun_offset_y),
@@ -9095,13 +8953,12 @@ def GameFrame(practice_mode: bool = False):
     )
     if deathmatch:
         remaining_ms = max(0, DEATHMATCH_DURATION_MS - match_elapsed_ms)
-        timer_text = KillFeedFont.render(
-            f"데스매치  {remaining_ms // 60000:02d}:{(remaining_ms // 1000) % 60:02d}",
-            True,
+        timer_text = _hud_text(
+            KillFeedFont, f"데스매치  {remaining_ms // 60000:02d}:{(remaining_ms // 1000) % 60:02d}",
             (255, 235, 160),
         )
         display.blit(timer_text, timer_text.get_rect(midtop=(ScreenX // 2, 20)))
-        score_text = KillFeedFont.render(f"내 킬 수: {local_kill_count}", True, (255, 255, 255))
+        score_text = _hud_text(KillFeedFont, f"내 킬 수: {local_kill_count}", (255, 255, 255))
         display.blit(score_text, score_text.get_rect(midtop=(ScreenX // 2, 48)))
         if my_player.Hp <= 0:
             respawn_panel = pygame.Surface((340, 112), pygame.SRCALPHA)
@@ -9320,9 +9177,8 @@ def GameFrame(practice_mode: bool = False):
         network.player_id,
         server_players.get(str(network.player_id), {}),
     )
-    death_count_text = GuiFont.render(
-        f"처치 {own_player_stats.get('kill_count', local_kill_count)}  ·  사망 {own_player_stats.get('death_count', 0)}",
-        True,
+    death_count_text = _hud_text(
+        GuiFont, f"처치 {own_player_stats.get('kill_count', local_kill_count)}  ·  사망 {own_player_stats.get('death_count', 0)}",
         (235, 235, 235),
     )
     display.blit(
@@ -9340,7 +9196,7 @@ def GameFrame(practice_mode: bool = False):
         )
     
     # [커스텀 가능] HP 텍스트 표시 폰트 (GuiFont 사용)
-    hp_text = GuiFont.render(f"HP: {my_player.Hp} / {my_player.MaxHp}", True, (255, 255, 255))
+    hp_text = _hud_text(GuiFont, f"HP: {my_player.Hp} / {my_player.MaxHp}", (255, 255, 255))
     display.blit(hp_text, (ui_x + HP_FRAME_SIZE[0] + 15, ui_y + 30))
     if shield_hp > 0:
         shield_bar = pygame.Rect(ui_x + HP_FRAME_SIZE[0] + 15, ui_y + 62, 180, 14)
@@ -9350,11 +9206,11 @@ def GameFrame(practice_mode: bool = False):
         if shield_fill.width > 0:
             pygame.draw.rect(display, (90, 215, 255), shield_fill, border_radius=5)
         pygame.draw.rect(display, (165, 235, 255), shield_bar, 1, border_radius=5)
-        shield_text = KillFeedFont.render(f"Shield: {shield_hp} / {SHIELD_HP}", True, (185, 240, 255))
+        shield_text = _hud_text(KillFeedFont, f"Shield: {shield_hp} / {SHIELD_HP}", (185, 240, 255))
         display.blit(shield_text, (shield_bar.right + 10, shield_bar.y - 5))
 
     # [커스텀 가능] 플레이어 ID 표시 폰트 (GuiFont 사용)
-    id_text = GuiFont.render(f"ID: {network.player_id}", True, (255, 255, 255))
+    id_text = _hud_text(GuiFont, f"ID: {network.player_id}", (255, 255, 255))
     display.blit(id_text, (20, 20))
 
     healing_panel_rect = pygame.Rect(
@@ -9363,13 +9219,12 @@ def GameFrame(practice_mode: bool = False):
         240,
         SKILL_PANEL_SIZE[1],
     )
-    healing_count_text = KillFeedFont.render(
-        f"{'∞' if HEAL_ITEMS_UNLIMITED else f'x {healing_item_count}'}",
-        True,
+    healing_count_text = _hud_text(
+        KillFeedFont, f"{'∞' if HEAL_ITEMS_UNLIMITED else f'x {healing_item_count}'}",
         (175, 255, 190),
     )
-    healing_key_text = HealingHudFont.render(
-        f"[{key_label('use_healing')}] \uc0ac\uc6a9", True, (225, 240, 225)
+    healing_key_text = _hud_text(
+        HealingHudFont, f"[{key_label('use_healing')}] \uc0ac\uc6a9", (225, 240, 225)
     )
     heal_cooldown_remaining = get_healing_cooldown_remaining_ms()
     healing_cooldown_label = (
@@ -9377,9 +9232,8 @@ def GameFrame(practice_mode: bool = False):
         if heal_cooldown_remaining > 0
         else "사용 가능"
     )
-    healing_cooldown_text = HealingHudFont.render(
-        healing_cooldown_label,
-        True,
+    healing_cooldown_text = _hud_text(
+        HealingHudFont, healing_cooldown_label,
         (255, 190, 150) if heal_cooldown_remaining > 0 else (150, 255, 170),
     )
     healing_icon = IML.HealIcon
@@ -9470,17 +9324,15 @@ def GameFrame(practice_mode: bool = False):
     )
     if IML.TpStatue is not None:
         display.blit(IML.TpStatue, teleport_cooldown_rect)
-    teleport_hint = HealingHudFont.render(
-        f"{key_label('skill_action')}키로 사용",
-        True,
+    teleport_hint = _hud_text(
+        HealingHudFont, f"{key_label('skill_action')}키로 사용",
         (225, 240, 225),
     )
     teleport_hint_rect = teleport_hint.get_rect(
         midtop=(teleport_panel_rect.centerx, teleport_panel_rect.bottom + 3)
     )
-    teleport_hint_shadow = HealingHudFont.render(
-        f"{key_label('skill_action')}키로 사용",
-        True,
+    teleport_hint_shadow = _hud_text(
+        HealingHudFont, f"{key_label('skill_action')}키로 사용",
         (20, 24, 28),
     )
     display.blit(teleport_hint_shadow, teleport_hint_rect.move(2, 2))
@@ -9507,9 +9359,8 @@ def GameFrame(practice_mode: bool = False):
     if hovered_skill:
         draw_skill_tooltip(display, MousePos, hovered_skill)
 
-    player_name_text = GuiFont.render(
-        player_name or "플레이어",
-        True,
+    player_name_text = _hud_text(
+        GuiFont, player_name or "플레이어",
         local_team_color or (255, 230, 160),
     )
     display.blit(player_name_text, (30, ScreenY - 108))

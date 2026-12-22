@@ -13,6 +13,7 @@ BUTTONS = {
     "close": pygame.Rect(879, 24, 129, 44),
     "all": pygame.Rect(32, 151, 184, 42),
     "none": pygame.Rect(226, 151, 184, 42),
+    "skip_phase": pygame.Rect(32, 630, 234, 50),
     "reset": pygame.Rect(570, 630, 234, 50),
     "apply": pygame.Rect(818, 630, 190, 50),
 }
@@ -141,6 +142,9 @@ class AdminPanel:
         self.drag = None
         if BUTTONS["close"].collidepoint(pos):
             self.pending = {"action": "close"}
+            return
+        if BUTTONS["skip_phase"].collidepoint(pos):
+            self.pending = {"action": "skip_phase"}
             return
         if BUTTONS["all"].collidepoint(pos) or BUTTONS["none"].collidepoint(pos):
             self.selected = set(self.targets) if BUTTONS["all"].collidepoint(pos) else set()
@@ -339,7 +343,7 @@ class AdminPanel:
         client.sendall(dumps({"type": "admin", "seq": self.sequence, "version": ADMIN_VERSION,
                               "revision": self.revision, **request}))
         result = loads(client.recv(4096)).get("result")
-        if result in ("applied", "reset", "cancelled", "closed", "revoked"):
+        if result in ("applied", "reset", "cancelled", "closed", "revoked", "phase_skipped"):
             self._discard_edits()
         count = len(request.get("targets", []))
         messages = {
@@ -370,6 +374,8 @@ class AdminPanel:
             "cancelled": "내가 적용한 효과 해제",
             "revoked": "관리자 권한 해제",
             "inactive": "진행 중인 경기에서 생존 시 사용할 수 있습니다.",
+            "phase_skipped": "게임 페이즈를 다음 단계로 이동했습니다.",
+            "no_phase": "현재 게임 모드에는 건너뛸 페이즈가 없습니다.",
         }
         self.notify(messages.get(result, "관리자 요청이 거부되었습니다."))
 
@@ -575,15 +581,16 @@ class AdminPanel:
                 label("ON" if value else "OFF", rect.centerx, rect.centery, color, align="center")
 
         if self.notice and now < self.notice_until:
-            label(self.notice, 32, 655, gold, width=510)
+            label(self.notice, 282, 655, gold, width=270)
         elif not self.targets:
-            label("미리보기 모드 · 변경한 값은 적용되지 않습니다.", 32, 655, muted, small)
+            label("미리보기 모드 · 변경한 값은 적용되지 않습니다.", 282, 655, muted, small)
         elif not self.selected:
-            label("왼쪽에서 설정을 바꿀 참가자를 선택하세요.", 32, 655, muted)
+            label("왼쪽에서 설정을 바꿀 참가자를 선택하세요.", 282, 655, muted)
         elif self.changes:
-            label(f"{len(self.selected)}명에게 {len(self.changes)}개 항목 변경 예정", 32, 655, accent)
+            label(f"{len(self.selected)}명에게 {len(self.changes)}개 항목 변경 예정", 282, 655, accent)
         else:
-            label("초기화하면 선택한 대상의 관리자 설정만 해제됩니다.", 32, 655, muted, small)
+            label("선택한 경기의 현재 페이즈를 한 단계 넘깁니다.", 282, 655, muted, small)
+        button("skip_phase", "페이즈 건너뛰기", True)
         button("reset", "선택 대상 초기화", bool(self.selected))
         button("apply", "설정 적용", bool(self.selected and self.changes))
         if self.bounds.size != PANEL_SIZE:

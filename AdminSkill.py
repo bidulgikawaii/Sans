@@ -373,6 +373,8 @@ class RoundControl:
 
         if pid not in self._panels:
             return "denied"
+        if action == "skip_phase":
+            return "skip_phase"
         if action not in ("apply", "reset"):
             return "invalid"
 

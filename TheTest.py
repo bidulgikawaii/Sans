@@ -2137,6 +2137,10 @@ def _sync_flagdown_skill_bans(snapshot):
     global flagdown_round_number, flagdown_phase
     global flagdown_banned_skills, flagdown_round_used_skills
     global server_players
+    # 새 묶음 응답을 우선 사용하고, 구형 응답에서는 기존 필드를 읽습니다.
+    selection_snapshot = snapshot.get("flagdown_skill_selection", {})
+    if not isinstance(selection_snapshot, dict):
+        selection_snapshot = {}
     # 라운드 번호와 진행 단계를 서버의 권위 있는 값으로 맞춥니다.
     flagdown_round_number = max(1, int(snapshot.get("flagdown_round_number", 1)))
     flagdown_phase = snapshot.get("flagdown_phase", "active")
@@ -2145,7 +2149,10 @@ def _sync_flagdown_skill_bans(snapshot):
         ("flagdown_banned_skills", flagdown_banned_skills),
         ("flagdown_round_used_skills", flagdown_round_used_skills),
     ):
-        skills = snapshot.get(key, [])
+        snapshot_key = (
+            "excluded_skills" if key == "flagdown_banned_skills" else key
+        )
+        skills = selection_snapshot.get(snapshot_key, snapshot.get(key, []))
         if isinstance(skills, list):
             target.clear()
             # 등록된 스킬만 클라이언트 상태에 반영합니다.
@@ -2158,6 +2165,17 @@ def _sync_flagdown_skill_bans(snapshot):
             slot.assigned_skill = None
     if get_selected_skill() in flagdown_banned_skills:
         clear_selected_skill()
+
+
+def _build_flagdown_skill_selection_payload(loadout, reset_skill_values=False):
+    """로컬 선택값, 제외 스킬, 초기화 요청을 서버 전달 구조로 저장합니다."""
+    saved_loadout = dict(loadout)  # 현재 슬롯 선택을 요청 중 변경되지 않도록 복사합니다.
+    return {  # 서버와 동기화할 선택 상태 묶음을 반환합니다.
+        "loadout": saved_loadout,  # Q/E/T 슬롯별 로컬 선택값을 전달합니다.
+        "selected_skills": sorted(set(saved_loadout.values())),  # 선택한 스킬 이름을 함께 전달합니다.
+        "excluded_skills": sorted(flagdown_banned_skills),  # 클라이언트가 알고 있는 제외 목록을 전달합니다.
+        "reset_skill_values": bool(reset_skill_values),  # 이전 서버 슬롯값 초기화가 필요한지 전달합니다.
+    }  # 선택 상태 묶음 구성을 마칩니다.
 
 
 def _get_flagdown_pick_card_background(size):
@@ -2245,7 +2263,12 @@ def FlagdownPickView():
         if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
     }
     # 서버가 선택 결과와 금지 목록을 검증하고 최신 상태를 반환합니다.
+    selection_payload = _build_flagdown_skill_selection_payload(
+        loadout,
+        reset_skill_values=(flagdown_phase == "pick" and not loadout),
+    )
     own_snapshot = _request_flagdown_series_snapshot({
+        "flagdown_skill_selection": selection_payload,
         "skill_loadout": loadout,
         "flagdown_pick_ready": flagdown_pick_ready,
     })
@@ -2254,17 +2277,21 @@ def FlagdownPickView():
     if own_snapshot:
         # 서버에서 확정한 밴 상태를 먼저 적용합니다.
         _sync_flagdown_skill_bans(own_snapshot)
-        if flagdown_phase in ("reveal", "active"):
-            # 공개 또는 게임 시작 단계에서는 서버 확정 로드아웃을 슬롯에 표시합니다.
-            server_loadout = own_snapshot.get("skill_loadout", {})
-            if isinstance(server_loadout, dict):
-                for slot in quick_slots:
-                    skill_name = server_loadout.get(slot.key_name)
-                    slot.assigned_skill = (
-                        skill_name
-                        if skill_name in FLAGDOWN_SKILL_NAMES
-                        else None
-                    )
+        # 선택 단계에서도 서버가 검증한 슬롯값을 적용하고 공개·활성 단계까지 유지합니다.
+        selection_snapshot = own_snapshot.get("flagdown_skill_selection", {})
+        server_loadout = (
+            selection_snapshot.get("loadout", own_snapshot.get("skill_loadout", {}))
+            if isinstance(selection_snapshot, dict)
+            else own_snapshot.get("skill_loadout", {})
+        )
+        if isinstance(server_loadout, dict):
+            for slot in quick_slots:
+                skill_name = server_loadout.get(slot.key_name)
+                slot.assigned_skill = (
+                    skill_name
+                    if skill_name in FLAGDOWN_SKILL_NAMES
+                    else None
+                )
         # 시리즈가 무승부 또는 종료 상태라면 선택 화면 대신 결과 화면으로 이동합니다.
         if own_snapshot.get("match_draw"):
             flagdown_pick_view_started_at = None
@@ -5980,12 +6007,22 @@ def GameFrame(practice_mode: bool = False):
         skill_name for skill_name in FLAGDOWN_SKILL_NAMES
         if skill_name in owned_skills
     ]
-        # 매 프레임 현재 Q/E/T 로드아웃을 서버로 보내 선택 결과를 동기화합니다.
-        send_data["skill_loadout"] = {
+    # 현재 로컬 Q/E/T 선택을 저장해 구형 서버 필드와 새 묶음 필드에 함께 보냅니다.
+    local_flagdown_loadout = {
         slot.key_name: slot.assigned_skill
         for slot in quick_slots
         if slot.assigned_skill in FLAGDOWN_SKILL_NAMES
     }
+    send_data["skill_loadout"] = local_flagdown_loadout
+    # 선택 스킬·제외 목록·초기화 요청을 하나의 구조로 서버에 전달합니다.
+    send_data["flagdown_skill_selection"] = (
+        _build_flagdown_skill_selection_payload(
+            local_flagdown_loadout,
+            reset_skill_values=(
+                flagdown_phase == "pick" and not local_flagdown_loadout
+            ),
+        )
+    )
     send_data["flagdown_skill_reward_ack"] = last_processed_flagdown_reward_id
     send_data["supply_spawn_requests"] = list(pending_supply_spawn_requests)
     send_data["supply_collect_ids"] = list(pending_supply_collect_ids)

@@ -56,6 +56,33 @@ def accept_flagdown_skill_loadout(raw_loadout, banned_skills):
     return accepted  # 서버에서 검증한 로드아웃을 반환합니다.
 
 
+def apply_flagdown_skill_selection(series, player_id, selection_payload):
+    """클라이언트 선택 묶음을 검증하고 서버 로드아웃에 적용합니다."""
+    if not isinstance(selection_payload, dict):  # 선택 묶음이 올바른 딕셔너리인지 확인합니다.
+        return {}  # 잘못된 요청은 빈 결과로 거절합니다.
+    loadouts = series.setdefault("skill_loadouts", {})  # 서버의 플레이어별 로드아웃 저장소를 가져옵니다.
+    if selection_payload.get("reset_skill_values") is True:  # 클라이언트가 슬롯 초기화를 요청했는지 확인합니다.
+        loadouts[player_id] = {}  # 이전 선택값을 서버 로드아웃에서 먼저 초기화합니다.
+        series.setdefault("pick_ready_players", set()).discard(player_id)  # 초기화된 선택 상태를 준비 완료에서 제외합니다.
+    raw_loadout = selection_payload.get("loadout", {})  # 저장된 슬롯별 스킬을 읽습니다.
+    banned = series.setdefault("banned_skills", {}).get(player_id, set())  # 밴 목록은 서버의 상태만 사용합니다.
+    accepted = accept_flagdown_skill_loadout(raw_loadout, banned)  # 등록 여부·밴·중복 여부를 서버에서 다시 검사합니다.
+    loadouts[player_id] = accepted  # 검증을 통과한 선택값만 서버에 적용합니다.
+    return accepted  # 적용된 서버 로드아웃을 반환합니다.
+
+
+def flagdown_skill_selection_snapshot(series, player_id):
+    """서버의 선택·제외 스킬 상태를 클라이언트 동기화용으로 구성합니다."""
+    loadout = dict(series.get("skill_loadouts", {}).get(player_id, {}))  # 현재 슬롯별 선택을 복사합니다.
+    banned = set(series.get("banned_skills", {}).get(player_id, set()))  # 이 플레이어의 서버 밴 목록을 복사합니다.
+    return {  # 클라이언트가 한 번에 적용할 선택 상태를 반환합니다.
+        "loadout": loadout,  # 검증된 Q/E/T 슬롯별 스킬을 전달합니다.
+        "selected_skills": sorted(set(loadout.values())),  # 현재 선택된 스킬 이름을 전달합니다.
+        "excluded_skills": sorted(banned),  # 서버가 제외한 스킬 이름을 전달합니다.
+        "reset_skill_values": False,  # 응답은 현재 서버값이 확정된 상태임을 나타냅니다.
+    }  # 선택 상태 묶음 구성을 마칩니다.
+
+
 def _complete_flagdown_player_pick(series, player_id, rng):
     """플레이어의 선택을 검증하고 비어 있는 슬롯을 무작위 스킬로 채웁니다."""
     banned = series.setdefault("banned_skills", {}).get(player_id, set())  # 이번 라운드에 선택할 수 없는 스킬을 가져옵니다.
@@ -101,6 +128,12 @@ def begin_next_flagdown_pick(series, now=None):
     if series.get("phase") != "result":  # 라운드 결과 단계에서만 다음 선택 단계로 넘어갑니다.
         return False  # 다른 상태에서는 단계를 변경하지 않습니다.
     carry_forward_used_flagdown_skills(series)  # 로드아웃을 비우기 전에 이전 스킬을 밴 목록에 반영합니다.
+    tracked_players = (  # 라운드 기록을 초기화할 플레이어 ID를 모읍니다.
+        set(series.get("used_skills", {}))  # 이전 라운드에 스킬을 사용한 플레이어를 포함합니다.
+        | set(series.get("skill_loadouts", {}))  # 이전 선택 기록이 있는 플레이어를 포함합니다.
+        | set(series.get("banned_skills", {}))  # 밴 목록이 유지되는 모든 플레이어를 포함합니다.
+    )  # 플레이어 ID 수집을 마칩니다.
+    series["used_skills"] = {player_id: set() for player_id in tracked_players}  # 다음 라운드의 사용 스킬 기록을 비웁니다.
     series["round_number"] += 1  # 다음 라운드 번호로 이동합니다.
     series["round_duration_ms"] = FLAGDOWN_ROUND_DURATION_MS  # 라운드 제한 시간을 초기화합니다.
     series["phase"] = "pick"  # 다음 스킬 선택 단계를 시작합니다.

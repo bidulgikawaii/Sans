@@ -24,6 +24,8 @@ from Config import (
     DEATHMATCH_RESPAWN_MS,
     DEATHMATCH_RESPAWN_SAFE_DISTANCE_TILES,
     FLAGDOWN_DURATION_MS,
+    FLAGDOWN_PICK_DURATION_MS,
+    FLAGDOWN_PICK_REVEAL_DURATION_MS,
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
     FLAGDOWN_MAP_HEIGHT_TILES,
@@ -109,12 +111,14 @@ from FlagdownRounds import (
 )
 from FlagdownSkillSelection import (
     accept_flagdown_skill_loadout,
+    apply_flagdown_skill_selection,
     begin_flagdown_pick_reveal,
     begin_next_flagdown_pick,
     carry_forward_used_flagdown_skills,
     expire_flagdown_pick,
     flagdown_pick_remaining_ms,
     flagdown_pick_reveal_remaining_ms,
+    flagdown_skill_selection_snapshot,
 )
 from MineAuthority import (
     advance_mines,
@@ -338,6 +342,82 @@ def reset_flagdown_round(events, series, now):
             events["supply_drops"][drop_id] = drop
 
     return start_next_flagdown_round(series, now)
+
+
+def skip_game_phase(mode, now):
+    """관리자 요청에 따라 현재 모드의 게임 페이즈를 한 단계 진행합니다."""
+    if mode == GAME_MODE_DEATHMATCH:  # 데스매치에는 진행 시간과 결과 페이즈가 있습니다.
+        if not lobby.started.get(mode) or lobby.started_at.get(mode) is None:  # 데스매치가 진행 중인지 확인합니다.
+            return "no_phase"  # 시작 전이면 이동할 페이즈가 없습니다.
+        lobby.started_at[mode] = now - DEATHMATCH_DURATION_MS / 1000  # 경기 시간을 끝내 결과 페이즈로 넘깁니다.
+        return "phase_skipped"  # 데스매치 종료 단계로 이동했음을 알립니다.
+    if mode != GAME_MODE_FLAGDOWN:  # 다른 모드가 별도 페이즈를 지원하는지 확인합니다.
+        return "no_phase"  # 현재 구현에 페이즈가 없는 모드는 변경하지 않습니다.
+    events = match_events[mode]  # 플래그다운 경기 이벤트 상태를 가져옵니다.
+    series = events.get("flagdown_series")  # 현재 라운드 시리즈 상태를 가져옵니다.
+    if not isinstance(series, dict):  # 시리즈가 아직 생성되지 않았는지 확인합니다.
+        return "no_phase"  # 이동할 페이즈가 없으면 요청을 거절합니다.
+    phase = series.get("phase")  # 현재 페이즈에 따라 알맞은 전환을 선택합니다.
+    active_ids = (  # 현재 경기에서 실제로 진행 중인 플레이어만 선택 처리에 포함합니다.
+        set(lobby.match_player_ids[mode])  # 이 시리즈의 참가자를 가져옵니다.
+        & lobby.active_player_ids(mode)  # 이 모드에서 활성 상태인 참가자만 남깁니다.
+        & players.keys()  # 서버에 연결된 플레이어만 남깁니다.
+    )  # 활성 플레이어 집합 구성을 마칩니다.
+    if phase == "pick":  # 스킬 선택 페이즈라면
+        series["pick_started_at"] = now - FLAGDOWN_PICK_DURATION_MS / 1000  # 선택 제한 시간을 끝난 상태로 조정합니다.
+        return (  # 일반 타임아웃 처리와 같은 자동 선택 경로를 호출합니다.
+            "phase_skipped"  # 페이즈 이동 성공 결과를 준비합니다.
+            if expire_flagdown_pick(series, active_ids, now)  # 선택을 마감하고 공개 단계로 전환합니다.
+            else "no_phase"  # 전환에 실패하면 진행할 페이즈가 없다고 알립니다.
+        )  # 선택 페이즈 스킵 결과를 반환합니다.
+    if phase == "reveal":  # 스킬 공개 페이즈라면
+        series["pick_reveal_started_at"] = now - FLAGDOWN_PICK_REVEAL_DURATION_MS / 1000  # 공개 시간을 끝난 상태로 조정합니다.
+        return (  # 기존 라운드 시작 초기화 함수를 이용합니다.
+            "phase_skipped"  # 라운드 시작 성공 결과를 준비합니다.
+            if reset_flagdown_round(events, series, now)  # 플레이어와 경기 상태를 초기화하고 라운드를 시작합니다.
+            else "no_phase"  # 전환에 실패하면 진행할 페이즈가 없다고 알립니다.
+        )  # 공개 페이즈 스킵 결과를 반환합니다.
+    if phase == "active":  # 라운드 진행 페이즈라면
+        outcome = resolve_flagdown_round(  # 현재 점수로 라운드 결과를 즉시 확정합니다.
+            series, events.get("flagdown_progress", {}), now  # 시리즈, 팀 점수, 현재 시각을 전달합니다.
+        )  # 라운드 승패 또는 시리즈 종료 결과를 받습니다.
+        if outcome is None:  # 활성 라운드가 아니어서 결과를 만들지 못했는지 확인합니다.
+            return "no_phase"  # 잘못된 상태에서는 페이즈를 변경하지 않습니다.
+        carry_forward_used_flagdown_skills(series)  # 다음 선택에서 이전 스킬이 다시 나오지 않도록 밴 목록에 반영합니다.
+        if outcome == "result":  # 시리즈가 계속되면 결과 페이즈에 필요한 임시 상태를 정리합니다.
+            events["control"].clear()  # 관리자 경기 제어 효과를 초기화합니다.
+            events["reverse"] = ReverseRound()  # 반전 사격 상태를 초기화합니다.
+            events["armed_bombs"].clear()  # 설치된 폭탄을 정리합니다.
+            events["flagdown_progress"] = {0: 0.0, 1: 0.0}  # 다음 라운드를 위해 캡처 진행도를 초기화합니다.
+            events["flagdown_updated_at"] = None  # 캡처 진행도 갱신 시각을 초기화합니다.
+            for collection_name in (  # 라운드 사이에 유지되면 안 되는 이벤트 목록을 정리합니다.
+                "damage_events", "kill_events", "mines", "mine_hit_authorizations",
+                "mine_blast_events", "bullet_events", "verified_bullet_events",
+                "client_bullet_tokens", "linked_clones", "weapon_effect_events",
+                "spectator_skill_events", "supply_drops",
+            ):  # 모든 라운드 임시 이벤트를 순서대로 처리합니다.
+                events[collection_name].clear()  # 해당 이벤트 목록을 비웁니다.
+        elif outcome in ("complete", "draw"):  # 시리즈가 끝났으면 우승자 목록을 확정합니다.
+            winning_team = series.get("winner_team")  # 우승 팀 번호를 가져옵니다.
+            winner_ids = (  # 우승 팀 플레이어를 최종 우승자로 변환합니다.
+                [  # 우승 팀 플레이어 ID 목록을 만듭니다.
+                    player_id  # 현재 플레이어 ID를 결과에 포함합니다.
+                    for player_id in lobby.match_player_ids[mode]  # 경기 참가자를 확인합니다.
+                    if lobby.team_for(player_id) == winning_team  # 우승 팀 소속 플레이어만 선택합니다.
+                ]  # 우승자 목록 구성을 마칩니다.
+                if winning_team in (0, 1)  # 실제 우승 팀이 있는 경우에만 목록을 만듭니다.
+                else []  # 무승부면 우승자를 비워 둡니다.
+            )  # 최종 우승자 목록을 저장합니다.
+            completed_match_winner_ids[mode] = winner_ids  # 결과 화면이 참조할 우승자 목록을 저장합니다.
+            result_pending_player_ids[mode] = active_ids  # 참가자들이 최종 결과를 확인하도록 표시합니다.
+        return "phase_skipped"  # 라운드 결과 단계로 이동했음을 알립니다.
+    if phase == "result":  # 라운드 결과 페이즈라면
+        return (  # 다음 라운드 스킬 선택 단계를 시작합니다.
+            "phase_skipped"  # 전환 성공 결과를 준비합니다.
+            if begin_next_flagdown_pick(series, now)  # 이전 스킬을 밴하고 다음 선택 상태를 준비합니다.
+            else "no_phase"  # 전환에 실패하면 진행할 페이즈가 없다고 알립니다.
+        )  # 결과 페이즈 스킵 결과를 반환합니다.
+    return "no_phase"  # 완료 등 다음 페이즈가 없는 상태를 처리합니다.
 
 
 def update_player_count(delta):
@@ -575,9 +655,20 @@ def admin_request(session, pid, packet, ip, secure):
         now = time.monotonic()
         finished = True
         if mode is not None:
-            finished = mode in completed_match_winner_ids or match_time_expired(mode, now)
+            if packet.get("action") == "skip_phase" and mode == GAME_MODE_FLAGDOWN:
+                # 플래그다운 스킵은 선택·공개·라운드·결과 단계에서 허용합니다.
+                current_series = match_events[mode].get("flagdown_series")
+                finished = mode in completed_match_winner_ids or not current_series or current_series.get("phase") == "complete"
+            elif packet.get("action") == "skip_phase" and mode == GAME_MODE_DEATHMATCH:
+                # 데스매치는 시간이 다 되어도 결과 계산 전이면 종료 단계 스킵을 허용합니다.
+                finished = mode in completed_match_winner_ids or not lobby.started.get(mode)
+            else:
+                finished = mode in completed_match_winner_ids or match_time_expired(mode, now)
         controls = {key: events["control"] for key, events in match_events.items()}
         result = admin_access.request(session, pid, packet, controls, mode, lobby, players, now, finished)
+        if result == "skip_phase":
+            # 관리자 권한 검증이 끝난 요청만 현재 경기 단계 전환 함수로 전달합니다.
+            result = skip_game_phase(mode, now)
     if result in ("applied", "reset"):
         changes = packet["changes"] if result == "applied" else "기본값"
         print(f"[관리자] {pid} {result} 대상={packet['targets']} 설정={changes}")
@@ -821,16 +912,27 @@ def handle_client(conn, player_id):
                                         time.monotonic(),
                                     )
                             if flagdown_series["phase"] == "pick":
-                                raw_loadout = client_data.get("skill_loadout")
-                                if isinstance(raw_loadout, dict):
-                                    flagdown_series["skill_loadouts"][player_id] = (
-                                        accept_flagdown_skill_loadout(
-                                            raw_loadout,
-                                            flagdown_series["banned_skills"].get(
-                                                player_id, set()
-                                            ),
-                                        )
+                                selection_payload = client_data.get(
+                                    "flagdown_skill_selection"
+                                )
+                                if isinstance(selection_payload, dict):
+                                    # 초기화 요청을 먼저 반영한 뒤 서버 밴 목록 기준으로 선택값을 검증합니다.
+                                    apply_flagdown_skill_selection(
+                                        flagdown_series,
+                                        player_id,
+                                        selection_payload,
                                     )
+                                else:
+                                    raw_loadout = client_data.get("skill_loadout")
+                                    if isinstance(raw_loadout, dict):
+                                        flagdown_series["skill_loadouts"][player_id] = (
+                                            accept_flagdown_skill_loadout(
+                                                raw_loadout,
+                                                flagdown_series["banned_skills"].get(
+                                                    player_id, set()
+                                                ),
+                                            )
+                                        )
                                 pick_expired = expire_flagdown_pick(
                                     flagdown_series,
                                     active_ids,
@@ -1014,6 +1116,13 @@ def handle_client(conn, player_id):
                                 player["skill_loadout"] = dict(
                                     flagdown_series["skill_loadouts"].get(
                                         snapshot_player_id, {}
+                                    )
+                                )
+                                # 슬롯 선택, 선택 스킬, 제외 스킬을 한 묶음으로 응답합니다.
+                                player["flagdown_skill_selection"] = (
+                                    flagdown_skill_selection_snapshot(
+                                        flagdown_series,
+                                        snapshot_player_id,
                                     )
                                 )
                                 player["flagdown_skill_loadouts"] = {
@@ -1886,16 +1995,25 @@ def handle_client(conn, player_id):
                 and flagdown_series is not None
                 and flagdown_series.get("phase") == "pick"
             ):
-                raw_loadout = client_data.get("skill_loadout", {})
-                if isinstance(raw_loadout, dict):
-                    flagdown_series["skill_loadouts"][player_id] = (
-                        accept_flagdown_skill_loadout(
-                            raw_loadout,
-                            flagdown_series["banned_skills"].get(
-                                player_id, set()
-                            ),
-                        )
+                selection_payload = client_data.get("flagdown_skill_selection")
+                if isinstance(selection_payload, dict):
+                    # 게임 프레임 경로에서도 같은 검증·초기화 함수를 사용합니다.
+                    apply_flagdown_skill_selection(
+                        flagdown_series,
+                        player_id,
+                        selection_payload,
                     )
+                else:
+                    raw_loadout = client_data.get("skill_loadout", {})
+                    if isinstance(raw_loadout, dict):
+                        flagdown_series["skill_loadouts"][player_id] = (
+                            accept_flagdown_skill_loadout(
+                                raw_loadout,
+                                flagdown_series["banned_skills"].get(
+                                    player_id, set()
+                                ),
+                            )
+                        )
             zone_elapsed_ms = (
                 lobby_state.get("elapsed_ms", 0)
                 if lobby.zone_enabled_for(player_id)
@@ -3117,6 +3235,13 @@ def handle_client(conn, player_id):
                     player["skill_loadout"] = dict(
                         flagdown_series["skill_loadouts"].get(
                             snapshot_player_id, {}
+                        )
+                    )
+                    # 게임 상태 스냅샷에도 동일한 선택 상태 구조를 포함합니다.
+                    player["flagdown_skill_selection"] = (
+                        flagdown_skill_selection_snapshot(
+                            flagdown_series,
+                            snapshot_player_id,
                         )
                     )
                     player["flagdown_skill_loadouts"] = {

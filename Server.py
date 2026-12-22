@@ -510,6 +510,18 @@ def _has_active_weapon_effect(events, owner_id, effect_type, now):
     return False
 
 
+def _valid_plasma_beam_segment(x1, y1, x2, y2, map_width, map_height):
+    max_x = map_width * 32
+    max_y = map_height * 32
+    return (
+        all(math.isfinite(value) for value in (x1, y1, x2, y2))
+        and 0 <= x1 < max_x
+        and 0 <= y1 < max_y
+        and 0 <= x2 <= max_x
+        and 0 <= y2 <= max_y
+    )
+
+
 def match_terrain(mode):
     events = match_events[mode]
     seed = lobby.world_seeds[mode]
@@ -2959,11 +2971,13 @@ def handle_client(conn, player_id):
                                 angle = float(request["angle"])
                             except (KeyError, TypeError, ValueError, OverflowError):
                                 continue
-                            if not all(math.isfinite(value) for value in (x1, y1, x2, y2, angle)):
-                                continue
-                            if not all(
-                                0 <= x < map_width * 32 and 0 <= y < map_height * 32
-                                for x, y in ((x1, y1), (x2, y2))
+                            if not math.isfinite(angle) or not _valid_plasma_beam_segment(
+                                x1,
+                                y1,
+                                x2,
+                                y2,
+                                map_width,
+                                map_height,
                             ):
                                 continue
                             effect = {

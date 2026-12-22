@@ -3288,6 +3288,8 @@ def activate_quick_slot(key, reinstall=False):
             if skill_name == "매의 눈"
             else SHIELD_COOLDOWN_MS
             if skill_name == "보호막"
+            else STUN_COOLDOWN_MS
+            if skill_name == "기절탄"
             else SUICIDE_COOLDOWN_MS
             if skill_name == "자폭"
             else SKILL_COOLDOWN_MS

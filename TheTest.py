@@ -187,7 +187,7 @@ def _snapshot_events(snapshot, key):
 
 # 클라이언트는 입력과 화면을 조정하고, 경기의 공유 상태는 서버 응답으로 확정합니다.
 pygame.init()
-pygame.display.set_caption("The Battles")
+pygame.display.set_caption("TEMU")
 # Render at 1280x720 and let SDL scale the window surface. The game layout and
 # camera use these logical dimensions, reducing the pixels Pygame must draw.
 display = pygame.display.set_mode((ScreenX, ScreenY), pygame.SCALED, 32)

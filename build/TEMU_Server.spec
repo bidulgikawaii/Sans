@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['C:\\Users\\orior\\OneDrive\\Documents\\Sans\\Server.py'],
-    pathex=['C:\\Users\\orior\\OneDrive\\Documents\\Sans'],
+    ['C:/Users/USER/Documents/GitHub/Sans/Server.py'],
+    pathex=['C:/Users/USER/Documents/GitHub/Sans'],
     binaries=[],
-    datas=[('C:\\Users\\orior\\OneDrive\\Documents\\Sans\\Image', 'Image'), ('C:\\Users\\orior\\OneDrive\\Documents\\Sans\\Font', 'Font'), ('C:\\Users\\orior\\OneDrive\\Documents\\Sans\\Sound', 'Sound')],
+    datas=[('C:/Users/USER/Documents/GitHub/Sans/Image', 'Image'), ('C:/Users/USER/Documents/GitHub/Sans/Font', 'Font'), ('C:/Users/USER/Documents/GitHub/Sans/Sound', 'Sound')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

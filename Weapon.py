@@ -42,29 +42,29 @@ WEAPONS = {
     "pistol": WeaponConfig(
         "권총", damage=12, magazine_size=14, reserve_ammo=120, fire_interval=0.22,
         reload_time=1.3, bullet_size=5, bullet_speed=20.0, recoil=2.0,
-        bullet_lifetime=1.3, vision_radius=WEAPON_VISION_RADIUS, vision_fov=95, vision_width=240,
+        bullet_lifetime=1.3, vision_radius=WEAPON_VISION_RADIUS, vision_fov=100.0, vision_width=240,
     ),
     "rifle": WeaponConfig(
         "라이플", damage=20, magazine_size=24, reserve_ammo=200, fire_interval=0.16,
         automatic=True,
-        reload_time=2.1, bullet_size=4, bullet_speed=15.0, recoil=1.6,
-        bullet_lifetime=1.3, vision_radius=WEAPON_VISION_RADIUS, vision_fov=75, vision_width=180,
+        reload_time=2.1, bullet_size=4, bullet_speed=35.0, recoil=1.6,
+        bullet_lifetime=1.3, vision_radius=WEAPON_VISION_RADIUS, vision_fov=125.0, vision_width=180,
     ),
     "shotgun": WeaponConfig(
         "샷건", damage=7.0, magazine_size=5, reserve_ammo=45,
-        fire_interval=0.85, reload_time=3, bullet_size=4, bullet_speed=16.0,
+        fire_interval=0.85, reload_time=3, bullet_size=4, bullet_speed=26.0,
         pellets=10, spread_degrees=40.0, recoil=6.0, bullet_lifetime=0.8,
         vision_radius=WEAPON_VISION_RADIUS, vision_fov=120, vision_width=300,
     ),
     "sniper": WeaponConfig(
     "저격총", damage=80, magazine_size=10, reserve_ammo=45, fire_interval=1.0,
-        reload_time=3.1, bullet_size=12, bullet_speed=80.0, recoil=8.0,
+        reload_time=3.1, bullet_size=12, bullet_speed=75.0, recoil=8.0,
         bullet_lifetime=2.0, vision_shape="cone", vision_radius=WEAPON_VISION_RADIUS, vision_fov=180.0, vision_width=420.0,
     ),
     "smg": WeaponConfig(
         "기관단총", damage=5.5, magazine_size=45, reserve_ammo=250, fire_interval=0.08,
         automatic=True,
-        reload_time=1.8, bullet_size=4, bullet_speed=35.0, recoil=1.2,
+        reload_time=1.8, bullet_size=4, bullet_speed=40.0, recoil=1.2,
         bullet_lifetime=1.0, vision_radius=WEAPON_VISION_RADIUS, vision_fov=130, vision_width=260,
     ),
     "knife": WeaponConfig(

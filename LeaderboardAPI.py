@@ -11,6 +11,8 @@ def build_leaderboard_snapshot(
     players,
     match_events,
     updated_at=None,
+    *,
+    team_assignments=None,
 ):
     modes = []
     for definition in game_modes:
@@ -23,20 +25,24 @@ def build_leaderboard_snapshot(
             player = players.get(player_id)
             if player is None:
                 continue
-            standings.append({
+            entry = {
                 "name": str(player.get("name", "플레이어")),
+                "_tie": (player.get("death_count", 0), str(player_id)),
                 "kills": max(0, int(scores.get(player_id, 0))),
-            })
+            }
+            if mode == "flagdown" and team_assignments is not None:
+                entry["team_id"] = team_assignments.get(player_id)
+            standings.append(entry)
         standings.sort(
-            key=lambda player: (-player["kills"], player["name"].casefold())
+            key=lambda player: (-player["kills"], player["_tie"])
         )
+        for rank, entry in enumerate(standings, 1):
+            del entry["_tie"]
+            entry["rank"] = rank
         modes.append({
             "id": mode,
             "label": definition.label,
-            "players": [
-                {"rank": index + 1, **player}
-                for index, player in enumerate(standings)
-            ],
+            "players": standings,
         })
     return {
         "updated_at": int(time.time() * 1000) if updated_at is None else updated_at,
@@ -45,6 +51,13 @@ def build_leaderboard_snapshot(
 
 
 class LeaderboardRequestHandler(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            # A viewer can close the window while a refresh is in flight.
+            return
+
     def do_GET(self):
         if self.path != "/api/leaderboard":
             self._send_json(404, {"error": "not found"})

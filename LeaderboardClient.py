@@ -1,13 +1,14 @@
 import json
 import queue
+import socket
+from urllib.error import URLError
 import threading
 from http.client import HTTPException
-from urllib.error import URLError
 from urllib.request import urlopen
 
 import pygame
 
-from Config import LEADERBOARD_PORT, SERVER_IP
+from NetworkConfig import APP_DIR, read_online_profile
 from FontAssets import get_game_font
 
 
@@ -19,36 +20,79 @@ TEXT = (235, 240, 245)
 MUTED = (155, 170, 185)
 
 
+TEAMS = (("청팀", (100, 190, 255)), ("홍팀", (255, 120, 130)))
+DEFAULT_LAN_HOST = "10.16.20.102"
+DEFAULT_PORT = 5556
+MIN_SIZE = (640, 420)
+ROW_HEIGHT = 44
+TABLE_TOP = 230
+FOOTER_HEIGHT = 48
+HEADER_HEIGHT = 64
+
+
+def default_address(directory=APP_DIR):
+    profile = read_online_profile(directory / "network.online.json")
+    if profile:
+        return profile["host"]
+    local = directory / "network.local.json"
+    if local.is_file():
+        port = int(json.loads(local.read_text(encoding="utf-8-sig")).get(
+            "leaderboard_port", DEFAULT_PORT
+        ))
+        return f"127.0.0.1:{port}"
+    return DEFAULT_LAN_HOST
+
+
+def parse_address(address):
+    host, separator, port = address.strip().partition(":")
+    if (not host or any(c in host for c in "/?#@\\")
+            or any(c.isspace() or not c.isprintable() for c in host)
+            or (separator and not port.isdecimal())):
+        raise ValueError("서버 주소를 확인하세요.")
+    port = int(port) if separator else DEFAULT_PORT
+    if not 1 <= port <= 65535:
+        raise ValueError("포트를 확인하세요.")
+    return host, port
+
+
 def parse_leaderboard_snapshot(raw):
-    """Validate the API response and preserve standings by game mode."""
     snapshot = json.loads(raw.decode("utf-8"))
+    invalid = "서버 순위 데이터 형식이 올바르지 않습니다."
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("modes"), list):
-        raise ValueError("서버 순위 데이터 형식이 올바르지 않습니다.")
+        raise ValueError(invalid)
 
     rows = []
+    seen = set()
     for mode in snapshot["modes"]:
         if not isinstance(mode, dict):
-            continue
-        mode_id = str(mode.get("id", ""))
-        label = str(mode.get("label", mode.get("id", "모드")))
-        players = mode.get("players", [])
-        if not isinstance(players, list):
-            players = []
-        standings = [
-            (
-                str(player.get("rank", "")),
-                str(player.get("name", "플레이어")),
-                str(player.get("kills", 0)),
-            )
-            for player in players
-            if isinstance(player, dict)
-        ]
-        rows.append((mode_id, label, standings))
+            raise ValueError(invalid)
+        mode_id = mode.get("id")
+        players = mode.get("players")
+        label = mode.get("label", mode_id)
+        if (not isinstance(mode_id, str) or not mode_id or mode_id in seen
+                or not isinstance(players, list) or not isinstance(label, str)
+                or not label.isprintable()):
+            raise ValueError(invalid)
+        seen.add(mode_id)
+        standings = []
+        for rank, player in enumerate(players, 1):
+            if (not isinstance(player, dict) or not isinstance(player.get("name"), str)
+                    or type(player.get("kills")) is not int or player["kills"] < 0
+                    or type(player.get("rank")) is not int or player["rank"] != rank):
+                raise ValueError(invalid)
+            name = "".join(c for c in player["name"][:64] if c.isprintable())
+            row = (str(rank), name or "플레이어", str(player["kills"]))
+            team = player.get("team_id")
+            if mode_id == "flagdown" and type(team) is int and team in (0, 1):
+                row += (team,)
+            standings.append(row)
+        rows.append((mode_id, label[:16], standings))
     return rows
 
 
-def fetch_leaderboard(host):
-    url = f"http://{host}:{LEADERBOARD_PORT}/api/leaderboard"
+def fetch_leaderboard(address):
+    host, port = parse_address(address)
+    url = f"http://{host}:{port}/api/leaderboard"
     with urlopen(url, timeout=3) as response:
         raw = response.read(1_000_001)
     if len(raw) > 1_000_000:
@@ -56,17 +100,36 @@ def fetch_leaderboard(host):
     return parse_leaderboard_snapshot(raw)
 
 
+def fetch_with_local_retry(address, automatic):
+    try:
+        return address, fetch_leaderboard(address)
+    except URLError as error:
+        if not automatic or not isinstance(error.reason, ConnectionRefusedError):
+            raise
+        host, port = parse_address(address)
+        if host.startswith("127.") or host not in socket.gethostbyname_ex(socket.gethostname())[2]:
+            raise
+        local = f"127.0.0.1:{port}"
+        return local, fetch_leaderboard(local)
+
+
 class LeaderboardApp:
     def __init__(self):
-        pygame.init()
+        pygame.display.init()
+        pygame.font.init()
         pygame.display.set_caption("Sans - 실시간 킬 순위")
         self.screen = pygame.display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
         self.clock = pygame.time.Clock()
         self.title_font = get_game_font(36)
         self.body_font = get_game_font(24)
         self.small_font = get_game_font(18)
-        self.host = SERVER_IP
+        try:
+            self.host = default_address()
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+            self.host = ""
+        self.automatic_address = True
         self.host_active = False
+        pygame.key.stop_text_input()
         self.modes = []
         self.selected_mode_id = None
         self.rows = []
@@ -77,57 +140,74 @@ class LeaderboardApp:
         self.results = queue.Queue()
         self.scroll_offset = 0
         self.running = True
+        self.address_rect = self.refresh_rect = pygame.Rect(0, 0, 0, 0)
+        self.online = False
+        self.last_address = None
+
+    def _disconnect(self, message):
+        self.online = False
+        self.modes = []
+        self.rows = []
+        self.mode_button_rects = []
+        self.scroll_offset = 0
+        self.status = message
 
     def refresh(self):
         if self.refreshing:
             return
         host = self.host.strip()
-        if not host or any(character in host for character in "/?#@:"):
-            self.status = "서버 주소를 확인하세요. 예: 192.168.0.10"
+        try:
+            parse_address(host)
+        except ValueError:
+            self._disconnect("서버 주소를 확인하세요. 예: 192.168.0.10:5556")
             self.next_refresh_at = pygame.time.get_ticks() + 2000
             return
+        if self.last_address != host:
+            self._disconnect("서버 연결 중...")
+            self.last_address = host
+            self.selected_mode_id = None
+        elif not self.online:
+            self.status = "서버 연결 중..."
         self.refreshing = True
-        self.status = "서버 연결 중..."
+
+        automatic = self.automatic_address
 
         def request():
             try:
-                self.results.put((fetch_leaderboard(host), None))
-            except (
-                HTTPException,
-                URLError,
-                TimeoutError,
-                ValueError,
-                UnicodeDecodeError,
-                OSError,
-            ) as error:
-                self.results.put((None, error))
+                connected, rows = fetch_with_local_retry(host, automatic)
+            except (HTTPException, OSError, ValueError, RecursionError) as error:
+                self.results.put((host, host, None, error))
+            else:
+                self.results.put((host, connected, rows, None))
 
         threading.Thread(target=request, daemon=True).start()
 
     def _handle_result(self):
         try:
-            rows, error = self.results.get_nowait()
+            host, connected, rows, error = self.results.get_nowait()
         except queue.Empty:
             return
         self.refreshing = False
         self.next_refresh_at = pygame.time.get_ticks() + 2000
-        if error is not None:
-            if isinstance(error, URLError):
-                self.status = (
-                    "연결할 수 없습니다. 게임 서버, 주소와 방화벽을 확인하세요."
-                )
-            else:
-                self.status = f"연결 실패: {error}"
+        if host != self.host.strip() or (connected != host and not self.automatic_address):
+            self._disconnect("서버 주소가 변경되었습니다.")
+            self.next_refresh_at = 0
             return
+        if error is not None:
+            self._disconnect(
+                "연결할 수 없습니다. 게임 서버, 주소와 방화벽을 확인하세요."
+                if isinstance(error, OSError)
+                else "순위 응답을 읽지 못했습니다. 서버 주소와 포트를 확인하세요."
+            )
+            return
+        self.host = self.last_address = connected
+        self.online = True
         self.modes = rows
         mode_ids = {mode_id for mode_id, _label, _standings in self.modes}
         if self.selected_mode_id not in mode_ids:
             self.selected_mode_id = self.modes[0][0] if self.modes else None
         self.rows = self._selected_rows()
-        self.scroll_offset = min(
-            self.scroll_offset,
-            max(0, len(self.rows) - self._visible_row_count()),
-        )
+        self._scroll(0)
         self.status = (
             "진행 중인 모드가 없습니다."
             if not self.modes
@@ -145,7 +225,7 @@ class LeaderboardApp:
         return []
 
     def _select_mode(self, mode_id):
-        if mode_id == self.selected_mode_id:
+        if not self.online or mode_id == self.selected_mode_id:
             return
         self.selected_mode_id = mode_id
         self.rows = self._selected_rows()
@@ -157,7 +237,17 @@ class LeaderboardApp:
         )
 
     def _visible_row_count(self):
-        return max(1, (self.screen.get_height() - 230) // 44)
+        space = self.screen.get_height() - TABLE_TOP - FOOTER_HEIGHT - HEADER_HEIGHT - 10
+        return max(1, space // ROW_HEIGHT)
+
+    def _columns(self):
+        if self.selected_mode_id == "flagdown" and all(len(row) == 4 for row in self.rows):
+            return [[row for row in self.rows if row[3] == team] for team in (0, 1)]
+        return [self.rows]
+
+    def _scroll(self, delta):
+        limit = max(0, max(map(len, self._columns())) - self._visible_row_count())
+        self.scroll_offset = min(limit, max(0, self.scroll_offset + delta))
 
     def _draw_text(self, text, font, color, position, anchor="topleft"):
         rendered = font.render(str(text), True, color)
@@ -185,13 +275,15 @@ class LeaderboardApp:
             2,
             border_radius=6,
         )
+        self.screen.set_clip(address_rect.inflate(-16, 0))
         self._draw_text(
-            self.host or "서버 주소",
+            self.host[-26:] or "서버 주소",
             self.body_font,
             TEXT if self.host else MUTED,
             (address_rect.x + 12, address_rect.centery),
             "midleft",
         )
+        self.screen.set_clip(None)
         self.address_rect = address_rect
 
         self.refresh_rect = pygame.Rect(width - 152, 112, 120, 48)
@@ -210,9 +302,7 @@ class LeaderboardApp:
         tab_height = 40
         for mode_id, label, _standings in self.modes:
             tab_width = self.small_font.size(label)[0] + 30
-            if tab_x + tab_width > width - 32:
-                tab_x = 32
-                tab_y += tab_height + 8
+            tab_width = min(tab_width, (width - 80) // max(1, len(self.modes)))
             tab_rect = pygame.Rect(tab_x, tab_y, tab_width, tab_height)
             is_selected = mode_id == self.selected_mode_id
             pygame.draw.rect(
@@ -239,45 +329,66 @@ class LeaderboardApp:
             self.mode_button_rects.append((tab_rect, mode_id))
             tab_x = tab_rect.right + 8
 
-        table_top = tab_y + tab_height + 12
-        table_rect = pygame.Rect(32, table_top, width - 64, max(100, height - table_top - 48))
-        pygame.draw.rect(self.screen, PANEL, table_rect, border_radius=8)
-        pygame.draw.rect(self.screen, (60, 75, 92), table_rect, 1, border_radius=8)
-        headers = (
-            ("순위", table_rect.x + 28, "midleft"),
-            ("플레이어", table_rect.x + 100, "midleft"),
-            ("킬", table_rect.right - 20, "midright"),
-        )
-        for label, x, anchor in headers:
-            self._draw_text(label, self.small_font, ACCENT, (x, table_rect.y + 26), anchor)
+        self._scroll(0)
+        columns = self._columns()
+        split = len(columns) == 2
+        panel_width = (width - 80) // 2 if split else width - 64
+        for index, rows in enumerate(columns):
+            rect = pygame.Rect(32 + index * (panel_width + 16), TABLE_TOP,
+                               panel_width, height - TABLE_TOP - FOOTER_HEIGHT)
+            self._draw_standings(rect, rows, index if split else None)
 
-        first_row_y = table_rect.y + 64
-        row_height = 44
-        visible_rows = max(0, (table_rect.bottom - first_row_y - 10) // row_height)
-        for index, row in enumerate(
-            self.rows[self.scroll_offset:self.scroll_offset + visible_rows]
-        ):
-            rank, name, kills = row
-            row_y = first_row_y + index * row_height
-            if index % 2 == 0:
-                pygame.draw.rect(
-                    self.screen,
-                    (35, 47, 62),
-                    (table_rect.x + 8, row_y - 4, table_rect.width - 16, row_height),
-                    border_radius=4,
-                )
-            self._draw_text(rank, self.small_font, TEXT, (table_rect.x + 28, row_y + 16), "midleft")
-            self._draw_text(name, self.body_font, TEXT, (table_rect.x + 100, row_y + 16), "midleft")
-            self._draw_text(kills, self.body_font, ACCENT, (table_rect.right - 20, row_y + 16), "midright")
-
-        self._draw_text(self.status, self.small_font, MUTED, (34, height - 24), "midleft")
+        status = self.status
+        if self.rows and self.selected_mode_id == "flagdown" and not split:
+            status = "팀 정보 미수신 · 서버 버전을 확인하세요."
+        self._draw_text(status, self.small_font, MUTED, (34, height - 24), "midleft")
+        length = max(map(len, columns))
+        visible = self._visible_row_count()
+        if length > visible:
+            end = min(length, self.scroll_offset + visible)
+            self._draw_text(f"{self.scroll_offset + 1}-{end} / {length}  ↑ ↓",
+                            self.small_font, ACCENT, (width - 32, height - 24), "midright")
         pygame.display.flip()
+
+    def _draw_standings(self, rect, rows, team):
+        title, color = TEAMS[team] if team is not None else ("순위", ACCENT)
+        pygame.draw.rect(self.screen, PANEL, rect, border_radius=8)
+        pygame.draw.rect(self.screen, (60, 75, 92), rect, 1, border_radius=8)
+        name_x = rect.left + 80
+        for text, x, anchor in ((title, rect.left + 18, "midleft"),
+                                ("닉네임", name_x, "midleft"),
+                                ("킬 수", rect.right - 18, "midright")):
+            self._draw_text(text, self.small_font, color, (x, rect.top + 26), anchor)
+        pygame.draw.line(self.screen, color, (rect.left + 14, rect.top + 50),
+                         (rect.right - 14, rect.top + 50), 2)
+        start = self.scroll_offset
+        for index, row in enumerate(rows[start:start + self._visible_row_count()]):
+            rank, name, kills = row[:3]
+            if team is not None:
+                rank = str(start + index + 1)
+            elif self.selected_mode_id == "flagdown":
+                label = TEAMS[row[3]][0] if len(row) == 4 else "팀 미상"
+                name = f"[{label}] {name}"
+            y = rect.top + HEADER_HEIGHT + index * ROW_HEIGHT
+            if index % 2 == 0:
+                pygame.draw.rect(self.screen, (35, 47, 62),
+                                 (rect.left + 8, y - 4, rect.width - 16, ROW_HEIGHT),
+                                 border_radius=4)
+            self._draw_text(rank, self.small_font, color, (rect.left + 22, y + 16), "midleft")
+            self.screen.set_clip((name_x, y, rect.width - 150, ROW_HEIGHT))
+            self._draw_text(name, self.body_font, TEXT, (name_x, y + 16), "midleft")
+            self.screen.set_clip(None)
+            self._draw_text(kills, self.body_font, color, (rect.right - 18, y + 16), "midright")
 
     def _handle_event(self, event):
         if event.type == pygame.QUIT:
             self.running = False
         elif event.type == pygame.VIDEORESIZE:
-            self.screen = pygame.display.set_mode(event.size, pygame.RESIZABLE)
+            size = tuple(map(max, event.size, MIN_SIZE))
+            self.screen = pygame.display.set_mode(size, pygame.RESIZABLE)
+            self._scroll(0)
+        elif event.type == pygame.MOUSEWHEEL:
+            self._scroll(-event.y)
         elif event.type == pygame.MOUSEBUTTONDOWN:
             if event.button == 1:
                 self.host_active = self.address_rect.collidepoint(event.pos)
@@ -291,32 +402,36 @@ class LeaderboardApp:
                         break
                 if self.refresh_rect.collidepoint(event.pos):
                     self.refresh()
-            elif event.button == 4:
-                self.scroll_offset = max(0, self.scroll_offset - 1)
-            elif event.button == 5:
-                self.scroll_offset = min(
-                    max(0, len(self.rows) - self._visible_row_count()),
-                    self.scroll_offset + 1,
-                )
         elif event.type == pygame.TEXTINPUT and self.host_active:
-            self.host += event.text
+            self.automatic_address = False
+            self.host = (self.host + "".join(c for c in event.text if c.isprintable()))[:253]
+            self._disconnect("주소 입력 후 Enter를 누르세요.")
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.host_active = False
                 pygame.key.stop_text_input()
             elif self.host_active and event.key == pygame.K_BACKSPACE:
+                self.automatic_address = False
                 self.host = self.host[:-1]
+                self._disconnect("주소 입력 후 Enter를 누르세요.")
+            elif event.key in (pygame.K_UP, pygame.K_DOWN):
+                self._scroll(1 if event.key == pygame.K_DOWN else -1)
             elif event.key == pygame.K_RETURN:
+                self.host_active = False
+                pygame.key.stop_text_input()
                 self.refresh()
 
     def run(self):
+        self._draw()
         self.refresh()
         while self.running:
             for event in pygame.event.get():
                 self._handle_event(event)
+            if not self.running:
+                break
             self._handle_result()
             if (
-                not self.refreshing
+                not self.host_active and not self.refreshing
                 and pygame.time.get_ticks() >= self.next_refresh_at
             ):
                 self.refresh()

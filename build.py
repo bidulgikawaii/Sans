@@ -43,21 +43,22 @@ def ensure_required_paths() -> None:
 
 
 def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
+    standalone = name == LEADERBOARD_NAME
     destination = DIST_DIR / name
     if (destination / "admin.private.json").exists():
         raise FileExistsError(f"빌드 전 서버 비밀 파일을 안전한 곳으로 옮기세요: {destination}")
-    profile = read_online_profile() if name in (APP_NAME, SERVER_NAME) else None
+    profile = read_online_profile()
     command = [
         sys.executable,
         "-m",
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--onedir",
+        "--onefile" if standalone else "--onedir",
         "--name",
         name,
         "--distpath",
-        str(DIST_DIR),
+        str(destination if standalone else DIST_DIR),
         "--workpath",
         str(BUILD_DIR / name),
         "--specpath",
@@ -70,7 +71,8 @@ def run_pyinstaller(entry_point: str, name: str, windowed: bool) -> None:
     else:
         command.append("--console")
 
-    for directory in DATA_DIRECTORIES:
+    directories = ("Font",) if standalone else DATA_DIRECTORIES
+    for directory in directories:
         command.extend(("--add-data", pyinstaller_data_arg(directory)))
 
     command.append(str(ROOT / entry_point))

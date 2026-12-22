@@ -86,7 +86,7 @@ SCREEN_HEIGHT = 1080
 FPS = 64
 
 # 플레이어 이동 및 생존 설정
-PLAYER_MAX_HP = 100
+PLAYER_MAX_HP = 150
 # 별도 효과가 없을 때의 걷기 속도입니다. 단위는 프레임당 이동 픽셀입니다.
 PLAYER_NORMAL_SPEED = 3.95
 # Shift를 누르고 달릴 때 적용되는 기본 속도입니다.
@@ -251,7 +251,7 @@ PLASMA_BEAM_WIDTH = 2600
 # 충돌 폭과 시작 위치는 긴 시각 효과의 길이와 분리해 관리합니다.
 PLASMA_BEAM_HITBOX_PADDING = 12
 PLASMA_BEAM_HITBOX_START_OFFSET = 24
-PLASMA_RANGE = 2600
+PLASMA_RANGE = 3600
 PLASMA_DAMAGE_INTERVAL_MS = 300
 PLASMA_STUN_CHANCE = 0.001
 BULLET_MOVE_HOLD_MS = 80

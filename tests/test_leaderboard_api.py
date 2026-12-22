@@ -60,6 +60,20 @@ class LeaderboardAPITests(unittest.TestCase):
         self.assertEqual(error.exception.code, 404)
         error.exception.close()
 
+    def test_ties_match_game_without_exposing_private_fields(self):
+        players = {
+            "a": {"name": "A", "death_count": 3},
+            "b": {"name": "Z", "death_count": 1},
+            "c": {"name": "B", "death_count": 1},
+        }
+        snapshot = build_leaderboard_snapshot(
+            [SimpleNamespace(mode_id="m", label="M")], {"m"},
+            {"m": ["c", "a", "b"]}, players, {"m": {"kill_scores": {}}},
+        )
+        rows = snapshot["modes"][0]["players"]
+        self.assertEqual([p["name"] for p in rows], ["Z", "B", "A"])
+        self.assertEqual(set(rows[0]), {"rank", "name", "kills"})
+
     def test_snapshot_sorts_verified_kills_for_each_active_mode(self):
         modes = (
             SimpleNamespace(mode_id="flagdown", label="플래그다운"),

@@ -3225,7 +3225,10 @@ def get_leaderboard_snapshot():
             mode for mode, started in lobby.started.items() if started
         }
         active_player_ids = {
-            definition.mode_id: lobby.active_player_ids(definition.mode_id)
+            definition.mode_id: (
+                lobby.active_player_ids(definition.mode_id)
+                & lobby.match_player_ids[definition.mode_id]
+            )
             for definition in game_modes
             if definition.mode_id in started_modes
         }
@@ -3235,6 +3238,7 @@ def get_leaderboard_snapshot():
             active_player_ids,
             players,
             match_events,
+            team_assignments=lobby.team_assignments,
         )
 
 def main():
@@ -3274,9 +3278,10 @@ def main():
             target=leaderboard_api.serve_forever,
             daemon=True,
         ).start()
+        leaderboard_host = local_bind if LOCAL_TLS_DIR is not None else advertised_ip
         print(
             f"[랭킹 API] 읽기 전용 주소: "
-            f"http://{SERVER_IP}:{LEADERBOARD_PORT}/api/leaderboard"
+            f"http://{leaderboard_host}:{LEADERBOARD_PORT}/api/leaderboard"
         )
 
     while True:

@@ -2432,12 +2432,13 @@ def FlagdownPickView():
         countdown_caption = KillFeedFont.render("스킬 선택 마감", True, (180, 203, 214))
         display.blit(countdown_caption, countdown_caption.get_rect(center=(ScreenX // 2, 222)))
         if remaining_ms == 0 and not flagdown_pick_ready:
-            had_no_selection = not loadout
+            manually_selected = set(loadout.values())
             completed_loadout = complete_flagdown_loadout(loadout, flagdown_banned_skills)
             for slot in quick_slots:
                 slot.assigned_skill = completed_loadout.get(slot.key_name)
-            if had_no_selection:
-                flagdown_auto_excluded_skills.update(completed_loadout.values())
+            flagdown_auto_excluded_skills.update(
+                set(completed_loadout.values()) - manually_selected
+            )
             flagdown_pick_ready = len(completed_loadout) >= required_picks
             can_ready = flagdown_pick_ready
         ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
@@ -5623,7 +5624,7 @@ def GameFrame(practice_mode: bool = False):
         next_supply_drop_at = now + SUPPLY_DROP_INTERVAL_MS
     if (
         not is_practice_mode
-        and selected_game_mode != GAME_MODE_DEBUG
+        and selected_game_mode not in (GAME_MODE_DEBUG, GAME_MODE_FLAGDOWN)
         and now >= next_unique_supply_drop_at - UNIQUE_SUPPLY_WARNING_MS
     ):
         spawn_unique_supply_drop(now)
@@ -6565,6 +6566,8 @@ def GameFrame(practice_mode: bool = False):
                         remove_skill_from_inventory(banned_skill)
                     if flagdown_round_number != previous_round_number:
                         third_weapon_id = None
+                        for crate_weapon_id in SPECIAL_CRATE_WEAPONS:
+                            weapon_state.reset_weapon_ammo(crate_weapon_id)
                         if weapon_state.weapon_id in SPECIAL_CRATE_WEAPONS:
                             select_weapon(main_weapon_id)
                             weapon_state.reset_weapon_ammo(main_weapon_id)
@@ -8850,7 +8853,8 @@ def GameFrame(practice_mode: bool = False):
             supply_drops,
             (
                 get_unique_supply_countdown(now)
-                if not is_practice_mode and selected_game_mode != GAME_MODE_DEBUG
+                if not is_practice_mode
+                and selected_game_mode not in (GAME_MODE_DEBUG, GAME_MODE_FLAGDOWN)
                 else None
             ),
             (

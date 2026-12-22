@@ -22,6 +22,7 @@ def new_flagdown_series(started_at, player_ids=()):
         "round_wins": {0: 0, 1: 0},
         "round_results": [],
         "used_skills": {player_id: set() for player_id in player_ids},
+        "auto_selected_skills": {player_id: set() for player_id in player_ids},
         "banned_skills": {player_id: set() for player_id in player_ids},
         "skill_loadouts": {},
         "pick_ready_players": set(),
@@ -144,6 +145,11 @@ def expire_flagdown_pick(series, active_ids, now):
         for slot_name in ("Q", "E", "T"):
             if slot_name not in completed and remaining:
                 completed[slot_name] = remaining.pop(0)
+        automatically_selected = set(completed.values()) - selected
+        if automatically_selected:
+            series.setdefault("auto_selected_skills", {}).setdefault(
+                player_id, set()
+            ).update(automatically_selected)
         series["skill_loadouts"][player_id] = completed
         if len(completed) >= min(3, len(set(FLAGDOWN_SKILL_NAMES) - banned)):
             series.setdefault("pick_ready_players", set()).add(player_id)
@@ -161,6 +167,9 @@ def begin_next_flagdown_pick(series, now=None):
     series["round_started_at"] = None
     series["pick_reveal_started_at"] = None
     series["skill_loadouts"] = {}
+    series["auto_selected_skills"] = {
+        player_id: set() for player_id in series.get("auto_selected_skills", {})
+    }
     series["pick_ready_players"].clear()
     series["result_ready_players"].clear()
     series["pick_started_at"] = now
@@ -168,7 +177,13 @@ def begin_next_flagdown_pick(series, now=None):
 
 
 def carry_forward_used_flagdown_skills(series):
-    for player_id, used_skills in series.get("used_skills", {}).items():
+    player_ids = set(series.get("used_skills", {})) | set(
+        series.get("auto_selected_skills", {})
+    )
+    for player_id in player_ids:
         series.setdefault("banned_skills", {}).setdefault(player_id, set()).update(
-            used_skills
+            series.get("used_skills", {}).get(player_id, set())
+        )
+        series["banned_skills"][player_id].update(
+            series.get("auto_selected_skills", {}).get(player_id, set())
         )

@@ -27,6 +27,7 @@ from Config import (
     FLAGDOWN_SKILL_NAMES,
     FLAGDOWN_SKILL_REWARD_INTERVAL_MS,
     FLAGDOWN_MAP_HEIGHT_TILES,
+    FLAGDOWN_BASE_DEPTH_TILES,
     FLAGDOWN_RESPAWN_MS,
     MINE_ARM_DELAY_MS,
     MINE_BLAST_RADIUS,
@@ -283,23 +284,38 @@ def reset_flagdown_round(events, series, now):
         player["is_moving"] = False
         player["position_rejected"] = True
 
-    if series.get("round_number") == 2 and series.get("round_results"):
-        previous_winner = series["round_results"][0].get("winner_team")
+    if series.get("round_number", 1) >= 2:
+        previous_result = (series.get("round_results") or [{}])[-1]
+        previous_winner = previous_result.get("winner_team")
+        map_width, map_height = mode_map_dimensions(GAME_MODE_FLAGDOWN)
+        center_tile = map_width // 2
         if previous_winner in (0, 1):
-            map_width, map_height = mode_map_dimensions(GAME_MODE_FLAGDOWN)
             losing_team = 1 - previous_winner
+            if losing_team == 1:
+                min_x, max_x = FLAGDOWN_BASE_DEPTH_TILES + 1, center_tile - 2
+            else:
+                min_x, max_x = center_tile + 1, map_width - FLAGDOWN_BASE_DEPTH_TILES - 3
+        else:
+            min_x, max_x = center_tile - 5, center_tile + 5
+        spawn_tile = match_terrain(GAME_MODE_FLAGDOWN).find_safe_spawn(
+            min_x, max_x, 2, map_height - 3, rng=random.SystemRandom()
+        )
+        if spawn_tile:
+            tile_x, tile_y = spawn_tile
             drop_id = events["next_supply_drop_id"]
             events["next_supply_drop_id"] += 1
-            events["supply_drops"][drop_id] = {
+            drop = {
                 "id": drop_id,
-                "x": map_width * 32 * (0.25 if losing_team == 1 else 0.75),
-                "y": map_height * 32 / 2,
+                "x": (tile_x + 0.5) * 32,
+                "y": (tile_y + 0.5) * 32,
                 "type": "special_weapon",
-                "team_id": previous_winner,
-                "warning_duration_ms": SUPPLY_DROP_WARNING_MS,
-                "warning_until": now + SUPPLY_DROP_WARNING_MS / 1000,
+                "warning_duration_ms": 0,
+                "warning_until": now,
                 "expires_at": now + SUPPLY_DROP_LIFETIME_MS / 1000,
             }
+            if previous_winner in (0, 1):
+                drop["team_id"] = previous_winner
+            events["supply_drops"][drop_id] = drop
 
     return start_next_flagdown_round(series, now)
 
@@ -784,11 +800,6 @@ def handle_client(conn, player_id):
                                         time.monotonic(),
                                     )
                             if flagdown_series["phase"] == "pick":
-                                expire_flagdown_pick(
-                                    flagdown_series,
-                                    active_ids,
-                                    snapshot_now,
-                                )
                                 raw_loadout = client_data.get("skill_loadout")
                                 if isinstance(raw_loadout, dict):
                                     accepted_loadout = {}
@@ -805,7 +816,15 @@ def handle_client(conn, player_id):
                                     flagdown_series["skill_loadouts"][player_id] = (
                                         accepted_loadout
                                     )
-                                if client_data.get("flagdown_pick_ready") is True:
+                                pick_expired = expire_flagdown_pick(
+                                    flagdown_series,
+                                    active_ids,
+                                    snapshot_now,
+                                )
+                                if (
+                                    not pick_expired
+                                    and client_data.get("flagdown_pick_ready") is True
+                                ):
                                     loadout = flagdown_series["skill_loadouts"].get(
                                         player_id, {}
                                     )
@@ -823,12 +842,13 @@ def handle_client(conn, player_id):
                                         flagdown_series[
                                             "pick_ready_players"
                                         ].discard(player_id)
-                                else:
+                                elif not pick_expired:
                                     flagdown_series[
                                         "pick_ready_players"
                                     ].discard(player_id)
                                 if (
-                                    active_ids
+                                    not pick_expired
+                                    and active_ids
                                     and active_ids.issubset(
                                         flagdown_series["pick_ready_players"]
                                     )

@@ -238,18 +238,18 @@ class MainScreenRenderer:
         pygame.draw.circle(self.surface, (255, 235, 170), (volume_knob_x, volume_slider.centery), 12)
         buttons["volume"] = volume_slider.inflate(24, 34)
 
-        toggle_width = (total_width - 28) // 3
+        toggle_width = (total_width - 42) // 4
         toggle_rect = pygame.Rect(first_x, option_y + 164, toggle_width, 62)
         pygame.draw.rect(self.surface, (20, 30, 48), toggle_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), toggle_rect, 2, border_radius=6)
-        toggle_label = self.font.render("보유한 스킬 아이콘만 표시", True, (235, 240, 250))
+        toggle_label = self.font.render("보유 스킬만", True, (235, 240, 250))
         self.surface.blit(
             toggle_label,
             toggle_label.get_rect(midleft=(toggle_rect.x + 18, toggle_rect.centery)),
         )
         toggle_value = "켜짐" if settings["owned_skills_only"] else "꺼짐"
         toggle_text = self.font.render(toggle_value, True, (255, 220, 120))
-        toggle_button = pygame.Rect(toggle_rect.right - 150, toggle_rect.y + 9, 118, 44)
+        toggle_button = pygame.Rect(toggle_rect.right - 92, toggle_rect.y + 9, 68, 44)
         pygame.draw.rect(self.surface, (50, 65, 82), toggle_button, border_radius=5)
         self.surface.blit(toggle_text, toggle_text.get_rect(center=toggle_button.center))
         buttons["owned_only"] = toggle_rect
@@ -259,7 +259,7 @@ class MainScreenRenderer:
         )
         pygame.draw.rect(self.surface, (20, 30, 48), sound_zones_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), sound_zones_rect, 2, border_radius=6)
-        sound_zones_label = self.font.render("소리 범위 표시", True, (235, 240, 250))
+        sound_zones_label = self.font.render("소리 범위", True, (235, 240, 250))
         self.surface.blit(
             sound_zones_label,
             sound_zones_label.get_rect(
@@ -269,7 +269,7 @@ class MainScreenRenderer:
         sound_zones_value = "켜짐" if settings["show_sound_zones"] else "꺼짐"
         sound_zones_text = self.font.render(sound_zones_value, True, (255, 220, 120))
         sound_zones_button = pygame.Rect(
-            sound_zones_rect.right - 150, sound_zones_rect.y + 9, 118, 44
+            sound_zones_rect.right - 92, sound_zones_rect.y + 9, 68, 44
         )
         pygame.draw.rect(self.surface, (50, 65, 82), sound_zones_button, border_radius=5)
         self.surface.blit(
@@ -283,7 +283,7 @@ class MainScreenRenderer:
         )
         pygame.draw.rect(self.surface, (20, 30, 48), aim_ray_rect, border_radius=6)
         pygame.draw.rect(self.surface, (90, 120, 150), aim_ray_rect, 2, border_radius=6)
-        aim_ray_label = self.font.render("조준선 표시", True, (235, 240, 250))
+        aim_ray_label = self.font.render("조준선", True, (235, 240, 250))
         self.surface.blit(
             aim_ray_label,
             aim_ray_label.get_rect(
@@ -293,11 +293,30 @@ class MainScreenRenderer:
         aim_ray_value = "켜짐" if settings["show_aim_ray"] else "꺼짐"
         aim_ray_text = self.font.render(aim_ray_value, True, (255, 220, 120))
         aim_ray_button = pygame.Rect(
-            aim_ray_rect.right - 120, aim_ray_rect.y + 9, 96, 44
+            aim_ray_rect.right - 92, aim_ray_rect.y + 9, 68, 44
         )
         pygame.draw.rect(self.surface, (50, 65, 82), aim_ray_button, border_radius=5)
         self.surface.blit(aim_ray_text, aim_ray_text.get_rect(center=aim_ray_button.center))
         buttons["aim_ray"] = aim_ray_rect
+
+        music_rect = pygame.Rect(
+            first_x + (toggle_width + 14) * 3, option_y + 164, toggle_width, 62
+        )
+        pygame.draw.rect(self.surface, (20, 30, 48), music_rect, border_radius=6)
+        pygame.draw.rect(self.surface, (90, 120, 150), music_rect, 2, border_radius=6)
+        music_label = self.font.render("배경 음악", True, (235, 240, 250))
+        self.surface.blit(
+            music_label,
+            music_label.get_rect(midleft=(music_rect.x + 18, music_rect.centery)),
+        )
+        music_value = "켜짐" if settings["music_enabled"] else "꺼짐"
+        music_text = self.font.render(music_value, True, (255, 220, 120))
+        music_button = pygame.Rect(
+            music_rect.right - 92, music_rect.y + 9, 68, 44
+        )
+        pygame.draw.rect(self.surface, (50, 65, 82), music_button, border_radius=5)
+        self.surface.blit(music_text, music_text.get_rect(center=music_button.center))
+        buttons["music"] = music_rect
 
         if waiting_action:
             guide_text = "사용 중인 키는 서로 교환됩니다 · Esc 취소"

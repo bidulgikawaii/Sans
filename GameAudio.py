@@ -255,6 +255,9 @@ def set_background_music(track_id):
 
 
 def update_background_music(screen_state):
+    if not settings.get("music_enabled", True):
+        set_background_music(None)
+        return
     if screen_state == "FlagdownPickView":
         track_id = "flagdown_pick"
     elif screen_state in ("GameView", "PracticeView"):
@@ -277,6 +280,7 @@ def set_effect_volume(volume):
         except pygame.error as error:
             print(f"[사운드 음량 변경 실패]: {error}")
     try:
-        pygame.mixer.music.set_volume(volume * MUSIC_VOLUME_SCALE)
+        music_volume = volume if settings.get("music_enabled", True) else 0.0
+        pygame.mixer.music.set_volume(music_volume * MUSIC_VOLUME_SCALE)
     except pygame.error:
         pass

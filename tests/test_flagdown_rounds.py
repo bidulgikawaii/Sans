@@ -59,7 +59,10 @@ class FlagdownRoundTests(unittest.TestCase):
         self.assertEqual(series["phase"], "reveal")
         self.assertTrue(start_next_flagdown_round(series, 5.0))
         self.assertEqual(series["phase"], "active")
-        self.assertEqual(series["used_skills"], {"blue": set(), "red": set()})
+        self.assertEqual(
+            series["used_skills"],
+            {"blue": {"와드", "보호막", "기절탄"}, "red": {"은신", "지뢰", "매의 눈"}},
+        )
         self.assertEqual(
             series["skill_loadouts"]["blue"],
             {"Q": "와드", "E": "보호막", "T": "기절탄"},
@@ -124,6 +127,53 @@ class FlagdownRoundTests(unittest.TestCase):
         for loadout in series["skill_loadouts"].values():
             self.assertEqual(len(loadout), 3)
             self.assertEqual(len(set(loadout.values())), 3)
+
+    def test_auto_selected_skills_are_banned_and_rejected_next_round(self):
+        import random
+
+        from Config import FLAGDOWN_SKILL_NAMES
+
+        series = new_flagdown_series(0.0, ("blue", "red"))
+        timeout = FLAGDOWN_PICK_DURATION_MS / 1000
+        self.assertTrue(
+            expire_flagdown_pick(
+                series, {"blue", "red"}, timeout, rng=random.Random(7)
+            )
+        )
+        first_round_picks = {
+            player_id: set(loadout.values())
+            for player_id, loadout in series["skill_loadouts"].items()
+        }
+        self.assertTrue(
+            start_next_flagdown_round(
+                series,
+                timeout + FLAGDOWN_PICK_REVEAL_DURATION_MS / 1000,
+            )
+        )
+        self.assertEqual(series["used_skills"], first_round_picks)
+        self.assertEqual(resolve_flagdown_round(series, {0: 100, 1: 0}, 30), "result")
+        carry_forward_used_flagdown_skills(series)
+        self.assertTrue(begin_next_flagdown_pick(series, 31))
+
+        for player_id in ("blue", "red"):
+            self.assertTrue(first_round_picks[player_id].issubset(
+                series["banned_skills"][player_id]
+            ))
+            series["skill_loadouts"][player_id] = {
+                "Q": next(iter(first_round_picks[player_id]))
+            }
+
+        self.assertTrue(
+            expire_flagdown_pick(
+                series, {"blue", "red"}, 31 + timeout, rng=random.Random(11)
+            )
+        )
+        for player_id, loadout in series["skill_loadouts"].items():
+            self.assertTrue(first_round_picks[player_id].isdisjoint(loadout.values()))
+            self.assertTrue(
+                set(loadout.values()).isdisjoint(series["banned_skills"][player_id])
+            )
+            self.assertTrue(set(loadout.values()).issubset(set(FLAGDOWN_SKILL_NAMES)))
 
 
 if __name__ == "__main__":

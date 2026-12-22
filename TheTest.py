@@ -723,7 +723,6 @@ flagdown_round_number = 1
 flagdown_phase = "active"
 flagdown_banned_skills = set()
 flagdown_round_used_skills = set()
-flagdown_auto_excluded_skills = set()
 flagdown_pick_ready = False
 flagdown_pick_view_started_at = None
 flagdown_pick_drag = None
@@ -1329,7 +1328,6 @@ def reset_match_state(regenerate_world=False, independent_world=False, world_see
     flagdown_phase = "active"
     flagdown_banned_skills.clear()
     flagdown_round_used_skills.clear()
-    flagdown_auto_excluded_skills.clear()
     flagdown_pick_ready = False
     flagdown_pick_scroll_y = 0
     flagdown_continue_requested = False
@@ -1599,6 +1597,10 @@ def SettingsView():
                 save_settings()
             elif buttons["aim_ray"].collidepoint(event.pos):
                 settings["show_aim_ray"] = not settings["show_aim_ray"]
+                save_settings()
+            elif buttons["music"].collidepoint(event.pos):
+                settings["music_enabled"] = not settings["music_enabled"]
+                update_background_music(ScreenState)
                 save_settings()
             else:
                 settings_key_waiting = next(
@@ -2199,7 +2201,6 @@ def FlagdownPickView():
         flagdown_pick_view_started_at = pygame.time.get_ticks()
         flagdown_pick_card_hover.clear()
         flagdown_pick_scroll_y = 0
-        flagdown_auto_excluded_skills.clear()
     inventory_open = False
     loadout = {
         slot.key_name: slot.assigned_skill
@@ -2214,6 +2215,16 @@ def FlagdownPickView():
         return
     if own_snapshot:
         _sync_flagdown_skill_bans(own_snapshot)
+        if flagdown_phase in ("reveal", "active"):
+            server_loadout = own_snapshot.get("skill_loadout", {})
+            if isinstance(server_loadout, dict):
+                for slot in quick_slots:
+                    skill_name = server_loadout.get(slot.key_name)
+                    slot.assigned_skill = (
+                        skill_name
+                        if skill_name in FLAGDOWN_SKILL_NAMES
+                        else None
+                    )
         if own_snapshot.get("match_draw"):
             flagdown_pick_view_started_at = None
             flagdown_pick_transition_out_started_at = None
@@ -2241,11 +2252,6 @@ def FlagdownPickView():
                 flagdown_continue_requested = False
                 inventory_open = False
                 _clear_flagdown_round_visuals()
-                pending_flagdown_used_skills.extend(
-                    skill_name
-                    for skill_name in flagdown_auto_excluded_skills
-                    if skill_name not in pending_flagdown_used_skills
-                )
                 my_player.X = own_snapshot.get("posX", my_player.X)
                 my_player.Y = own_snapshot.get("posY", my_player.Y)
                 my_player.rect.topleft = (round(my_player.X), round(my_player.Y))
@@ -2451,15 +2457,7 @@ def FlagdownPickView():
         countdown_caption = KillFeedFont.render("스킬 선택 마감", True, (180, 203, 214))
         display.blit(countdown_caption, countdown_caption.get_rect(center=(ScreenX // 2, 222)))
         if remaining_ms == 0 and not flagdown_pick_ready:
-            manually_selected = set(loadout.values())
-            completed_loadout = complete_flagdown_loadout(loadout, flagdown_banned_skills)
-            for slot in quick_slots:
-                slot.assigned_skill = completed_loadout.get(slot.key_name)
-            flagdown_auto_excluded_skills.update(
-                set(completed_loadout.values()) - manually_selected
-            )
-            flagdown_pick_ready = len(completed_loadout) >= required_picks
-            can_ready = flagdown_pick_ready
+            can_ready = selected_count >= required_picks and required_picks > 0
         ready_color = (45, 130, 105) if can_ready else (65, 72, 78)
         if flagdown_pick_ready:
             ready_color = (55, 105, 145)
@@ -5170,6 +5168,10 @@ def handle_settings_overlay_event(event):
             save_settings()
         elif buttons["aim_ray"].collidepoint(event.pos):
             settings["show_aim_ray"] = not settings["show_aim_ray"]
+            save_settings()
+        elif buttons["music"].collidepoint(event.pos):
+            settings["music_enabled"] = not settings["music_enabled"]
+            update_background_music(ScreenState)
             save_settings()
         else:
             settings_key_waiting = next(

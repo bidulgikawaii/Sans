@@ -1,6 +1,7 @@
 """Server-side round and set progression for flagdown matches."""
 
 import math
+import random
 from Config import (
     FLAGDOWN_MAX_ROUNDS,
     FLAGDOWN_PICK_DURATION_MS,
@@ -131,10 +132,11 @@ def flagdown_pick_remaining_ms(series, now):
     return max(0, FLAGDOWN_PICK_DURATION_MS - elapsed_ms)
 
 
-def expire_flagdown_pick(series, active_ids, now):
+def expire_flagdown_pick(series, active_ids, now, rng=None):
     if flagdown_pick_remaining_ms(series, now) > 0:
         return False
 
+    rng = rng or random.SystemRandom()
     for player_id in active_ids:
         banned = series.setdefault("banned_skills", {}).get(player_id, set())
         loadout = series.setdefault("skill_loadouts", {}).setdefault(player_id, {})
@@ -151,9 +153,13 @@ def expire_flagdown_pick(series, active_ids, now):
             for skill_name in FLAGDOWN_SKILL_NAMES
             if skill_name not in banned and skill_name not in selected
         ]
-        for slot_name in ("Q", "E", "T"):
-            if slot_name not in completed and remaining:
-                completed[slot_name] = remaining.pop(0)
+        empty_slots = [
+            slot_name for slot_name in ("Q", "E", "T")
+            if slot_name not in completed
+        ]
+        auto_picks = rng.sample(remaining, min(len(empty_slots), len(remaining)))
+        for slot_name, skill_name in zip(empty_slots, auto_picks):
+            completed[slot_name] = skill_name
         automatically_selected = set(completed.values()) - selected
         if automatically_selected:
             series.setdefault("auto_selected_skills", {}).setdefault(
@@ -170,6 +176,7 @@ def expire_flagdown_pick(series, active_ids, now):
 def begin_next_flagdown_pick(series, now=None):
     if series.get("phase") != "result":
         return False
+    carry_forward_used_flagdown_skills(series)
     series["round_number"] += 1
     series["round_duration_ms"] = FLAGDOWN_ROUND_DURATION_MS
     series["phase"] = "pick"

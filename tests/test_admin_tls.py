@@ -484,11 +484,35 @@ class AdminTLSTests(unittest.TestCase):
         self.assertEqual(result["flagdown_round_result"]["progress"][0], 100)
         for client in (a, b, c):
             self.send(client, type="spectator_snapshot", flagdown_continue=True)
+        first_round_skills = set(FLAGDOWN_SKILL_NAMES[:3])
+        for client, own_id in ((a, aid), (b, bid), (c, cid)):
+            rejected = self.send(client, **pick)
+            self.assertEqual(
+                set(rejected[own_id]["flagdown_banned_skills"]),
+                first_round_skills,
+            )
+        with Server.player_lock:
+            series = events["flagdown_series"]
+            self.assertEqual(series["phase"], "pick")
+            self.assertTrue(
+                all(not loadout for loadout in series["skill_loadouts"].values())
+            )
+        next_pick = dict(
+            type="spectator_snapshot",
+            flagdown_pick_ready=True,
+            skill_loadout=dict(zip("QET", FLAGDOWN_SKILL_NAMES[3:6])),
+        )
         for client in (a, b, c):
-            self.send(client, **pick)
+            self.send(client, **next_pick)
         with Server.player_lock:
             series = events["flagdown_series"]
             self.assertEqual(series["phase"], "reveal")
+            for player_id in (aid, bid, cid):
+                self.assertTrue(
+                    first_round_skills.isdisjoint(
+                        series["skill_loadouts"][player_id].values()
+                    )
+                )
             series["pick_reveal_started_at"] -= 4
         second = self.send(a, type="spectator_snapshot")[aid]
         self.assertEqual(second["flagdown_phase"], "active")
@@ -498,6 +522,14 @@ class AdminTLSTests(unittest.TestCase):
         with Server.player_lock:
             events["flagdown_progress"] = {0: 0, 1: 100}
         self.assertEqual(self.send(a, **frame)[aid]["flagdown_phase"], "result")
+        with Server.player_lock:
+            second_round_skills = set(FLAGDOWN_SKILL_NAMES[3:6])
+            for player_id in (aid, bid, cid):
+                self.assertTrue(
+                    (first_round_skills | second_round_skills).issubset(
+                        events["flagdown_series"]["banned_skills"][player_id]
+                    )
+                )
         for client, thread in zip((b, c), self.threads[1:]):
             client.close()
             thread.join(3)

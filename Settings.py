@@ -55,6 +55,7 @@ MOUSE_SENSITIVITY_MAX = 6.0
 settings = {
     "mouse_sensitivity": 1.0,
     "sound_volume": 0.7,
+    "music_enabled": True,
     "owned_skills_only": False,
     "show_sound_zones": True,
     "show_aim_ray": True,
@@ -78,6 +79,8 @@ def load_settings():
     sound_volume = saved.get("sound_volume", settings["sound_volume"])
     if isinstance(sound_volume, (int, float)):
         settings["sound_volume"] = min(1.0, max(0.0, float(sound_volume)))
+    if isinstance(saved.get("music_enabled"), bool):
+        settings["music_enabled"] = saved["music_enabled"]
     if isinstance(saved.get("owned_skills_only"), bool):
         settings["owned_skills_only"] = saved["owned_skills_only"]
     if isinstance(saved.get("show_sound_zones"), bool):

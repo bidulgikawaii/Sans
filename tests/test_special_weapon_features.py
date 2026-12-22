@@ -115,6 +115,23 @@ class SpecialWeaponFeatureTests(unittest.TestCase):
             Server._has_active_weapon_effect(events, "p2", "plasma_beam", 12.0)
         )
 
+    def test_plasma_beam_can_end_at_map_edges_but_not_beyond_them(self):
+        self.assertTrue(
+            Server._valid_plasma_beam_segment(
+                1600, 1152, 3200, 1152, 100, 72
+            )
+        )
+        self.assertTrue(
+            Server._valid_plasma_beam_segment(
+                1600, 1152, 1600, 2304, 100, 72
+            )
+        )
+        self.assertFalse(
+            Server._valid_plasma_beam_segment(
+                1600, 1152, 3200.1, 1152, 100, 72
+            )
+        )
+
     def test_projectile_lifetimes_are_reduced_and_bounded(self):
         self.assertLess(WEAPONS["sniper"].bullet_lifetime, float("inf"))
         self.assertLess(

@@ -5154,8 +5154,8 @@ def fire_plasma_cannon():
     if edge_distances:
         beam_range = min(beam_range, max(0, min(edge_distances)))
     # 레이저는 벽에 막히지 않고 조준 방향의 맵 경계까지 뻗습니다.
-    end_x = muzzle_x + direction_x * beam_range
-    end_y = muzzle_y + direction_y * beam_range
+    end_x = min(map_width, max(0, muzzle_x + direction_x * beam_range))
+    end_y = min(map_height, max(0, muzzle_y + direction_y * beam_range))
     fires_at = now + PLASMA_CHARGE_DURATION_MS
     beam = {
         "x1": muzzle_x,

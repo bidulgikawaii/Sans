@@ -103,6 +103,19 @@ class PlasmaBeamCollisionTests(unittest.TestCase):
             )
         )
 
+    def test_plasma_hitbox_reaches_the_map_edge(self):
+        beam = (1600, 1152, 3200, 1152, 1, 0)
+        edge_hitbox = pygame.Rect(3188, 1144, 12, 16)
+
+        self.assertTrue(
+            plasma_beam_intersects_rect(
+                *beam,
+                edge_hitbox,
+                padding=PLASMA_BEAM_HITBOX_PADDING,
+                start_offset=24,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

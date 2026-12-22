@@ -2768,7 +2768,7 @@ def handle_client(conn, player_id):
                     "stun_ms": stun_ms,
                     "weapon_id": hit_weapon_id,
                     "scythe_explosion": scythe_explosion,
-                })
+                }, skill=skill)
                 if is_bat_hit:
                     _consume_special_weapon(players[player_id], "bat")
                 if (
